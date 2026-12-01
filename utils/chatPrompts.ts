@@ -7,6 +7,20 @@ import { buildRealitySyncContext } from './realitySync';
 import { loadCompanionWakeupSettings, resolveCompanionWakeupMode } from './companionWakeups';
 import { filterCurrentStateMessages, isHistoricalContextMessage } from './messageContext';
 import { buildChatReplyModePrompt, DEFAULT_CHAT_REPLY_MODE } from './chatReplyMode';
+import {
+    CHAT_EARLIER_QUOTE_MAX_CHARS,
+    CHAT_EARLIER_QUOTE_REFERENCE_PREFIX,
+    CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX,
+    CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS,
+} from '../domain/conversationContinuity/contract';
+
+interface ProviderApiMessage {
+    role: string;
+    content: unknown;
+    /** Internal projection only; stripped before the provider payload is built. */
+    sourceMessageId?: number;
+    sourceMessageType?: string;
+}
 
 export interface ChatPromptBehavior {
     replyMode?: ChatReplyMode;
@@ -69,11 +83,26 @@ export const ChatPrompts = {
      */
     buildModelFacingMessages: (input: {
         systemPrompt: string;
-        apiMessages: readonly { role: string; content: unknown }[];
+        apiMessages: readonly ProviderApiMessage[];
         bilingualActive?: boolean;
+        /**
+         * Optional earlier-chat excerpt. It is attached only to the exact
+         * current plain-text user turn in the provider projection; it never
+         * edits Chat messages or pretends to be player speech.
+         */
+        earlierQuoteMarkdown?: string;
+        currentUserMessageId?: number;
     }) => {
+        const stripProjectionId = (message: ProviderApiMessage): { role: string; content: unknown } => {
+            const {
+                sourceMessageId: _sourceMessageId,
+                sourceMessageType: _sourceMessageType,
+                ...providerMessage
+            } = message;
+            return providerMessage;
+        };
         const cleanedApiMessages = input.apiMessages.map((message) => {
-            if (typeof message.content !== 'string') return { ...message };
+            if (typeof message.content !== 'string') return stripProjectionId(message);
             let content = message.content;
             if (content.toLowerCase().includes('%%bilingual%%')) {
                 const index = content.toLowerCase().indexOf('%%bilingual%%');
@@ -85,11 +114,41 @@ export const ChatPrompts = {
                     '$1',
                 ).trim();
             }
-            return { ...message, content };
+            return { ...stripProjectionId(message), content };
         });
+        const excerpt = input.earlierQuoteMarkdown?.trim() ?? '';
+        const earlierQuote = excerpt.length + CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS <= CHAT_EARLIER_QUOTE_MAX_CHARS
+            ? excerpt : '';
+        const reference = earlierQuote
+            ? `${CHAT_EARLIER_QUOTE_REFERENCE_PREFIX}${earlierQuote}${CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX}`
+            : '';
+        // Fail closed: only the last provider turn may receive the reference,
+        // and only when it is the captured current message and plain text.
+        const lastIndex = input.apiMessages.length - 1;
+        const lastMessage = input.apiMessages[lastIndex];
+        const canAttachReference = Boolean(
+            reference
+            && input.currentUserMessageId !== undefined
+            && lastMessage?.role === 'user'
+            && lastMessage.sourceMessageId === input.currentUserMessageId
+            && lastMessage.sourceMessageType === 'text'
+            && typeof cleanedApiMessages[lastIndex]?.content === 'string',
+        );
+        const projectedApiMessages = canAttachReference
+            ? cleanedApiMessages.map((message, index) => (
+                index === lastIndex
+                    ? { ...message, content: `${reference}${String(message.content)}` }
+                    : message
+            ))
+            : cleanedApiMessages;
+        // No exact current plain-text turn: retain the previously verified
+        // system-side evidence boundary instead of altering another message.
+        const systemPrompt = canAttachReference || !earlierQuote
+            ? input.systemPrompt
+            : `${input.systemPrompt}\n\n${earlierQuote}\n`;
         const messages = [
-            { role: 'system', content: input.systemPrompt },
-            ...cleanedApiMessages,
+            { role: 'system', content: systemPrompt },
+            ...projectedApiMessages,
         ];
         if (input.bilingualActive) {
             messages.push({
@@ -347,7 +406,7 @@ ${wakeupSettings.aiCareWindowsEnabled ? `   - **生活照看写入工具（后�
                 if (m.type === 'image') {
                      let textPart = `${timeStr}${temporalTag ? ` ${temporalTag}` : ''} [User sent an image]`;
                      if (index === historySlice.length - 1 && timeGapHint && m.role === 'user') textPart += `\n\n${timeGapHint}`;
-                     return { role: m.role, content: [{ type: "text", text: textPart }, { type: "image_url", image_url: { url: m.content } }] };
+                     return { role: m.role, content: [{ type: "text", text: textPart }, { type: "image_url", image_url: { url: m.content } }], sourceMessageId: m.id, sourceMessageType: m.type };
                 }
                 
                 if (index === historySlice.length - 1 && timeGapHint && m.role === 'user') content = `${content}\n\n${timeGapHint}`; 
@@ -415,7 +474,7 @@ ${wakeupSettings.aiCareWindowsEnabled ? `   - **生活照看写入工具（后�
                     content = `${temporalTag} ${content}`;
                 }
                 
-                return { role: m.role, content };
+                return { role: m.role, content, sourceMessageId: m.id, sourceMessageType: m.type };
             }),
             historySlice // Return original slice for Quote lookup
         };

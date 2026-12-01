@@ -8,6 +8,9 @@ import {
   CHAT_EARLIER_QUOTE_MAX_CHARS,
   CHAT_EARLIER_QUOTE_MAX_TURNS,
   CHAT_EARLIER_QUOTE_MAX_WEEKS,
+  CHAT_EARLIER_QUOTE_REFERENCE_PREFIX,
+  CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX,
+  CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS,
   CHAT_EARLIER_QUOTE_SCAN_MAX_CHARS,
   CHAT_EARLIER_QUOTE_SCAN_MAX_MESSAGES,
   CHAT_EARLIER_QUOTE_SCAN_MAX_RAW_CHARS,
@@ -375,13 +378,19 @@ const earlierQuoteWindowFor = (
 
 const providerMessagesFor = (
   result: Awaited<ReturnType<typeof prepareChatConversationContinuity>>,
+  requestedCurrentUserMessageId?: number,
 ) => {
+  const currentUserMessageId = requestedCurrentUserMessageId
+    ?? [...result.recentMessages].reverse().find(item => item.role === 'user')?.id;
+  const currentIndex = result.recentMessages.findIndex(item => item.id === currentUserMessageId);
+  const delivered = currentIndex >= 0
+    ? result.recentMessages.slice(0, currentIndex + 1)
+    : result.recentMessages;
   let prompt = '角色底板';
   if (result.markdown) prompt += `\n\n${result.markdown}\n`;
-  if (result.earlierQuoteMarkdown) prompt += `\n\n${result.earlierQuoteMarkdown}\n`;
   const history = ChatPrompts.buildMessageHistory(
-    result.recentMessages,
-    result.recentMessages.length,
+    delivered,
+    delivered.length,
     {
       id: result.recentMessages[0]?.charId || scope.charId,
       name: '角色',
@@ -395,6 +404,8 @@ const providerMessagesFor = (
   return ChatPrompts.buildModelFacingMessages({
     systemPrompt: prompt,
     apiMessages: history.apiMessages,
+    earlierQuoteMarkdown: result.earlierQuoteMarkdown,
+    currentUserMessageId,
   });
 };
 
@@ -502,14 +513,137 @@ for (const boundary of [
 
 const enabledProvider = providerMessagesFor(enabled);
 const enabledSystem = String(enabledProvider.messages[0].content);
+const enabledUserMessages = enabledProvider.messages.filter(item => item.role === 'user');
+const enabledUser = String(enabledUserMessages[enabledUserMessages.length - 1].content);
 const enabledTranscript = enabledProvider.messages.slice(1)
   .map(item => String(item.content))
   .join('\n');
-assert.ok(enabledSystem.indexOf('当前聊天接续便签') < enabledSystem.indexOf('更早的聊天原话'));
-assert.match(enabledSystem, /蓝色文件夹/);
-assert.doesNotMatch(enabledTranscript, /蓝色文件夹/);
+assert.match(enabledSystem, /当前聊天接续便签/);
+assert.doesNotMatch(enabledSystem, /更早的聊天原话|蓝色文件夹/);
+assert.ok(enabledUser.startsWith(
+  `${CHAT_EARLIER_QUOTE_REFERENCE_PREFIX}${enabled.earlierQuoteMarkdown}${CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX}`,
+));
+const enabledPlayerText = enabledUser.slice(
+  enabledUser.lastIndexOf('【玩家当前消息】\n') + '【玩家当前消息】\n'.length,
+);
+assert.match(enabledPlayerText, /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\] \[聊天\] 你还记得手术记录和复查记录吗？$/);
+const attachedReference = enabledUser.slice(
+  0,
+  enabledUser.length - enabledPlayerText.length,
+);
+assert.equal(
+  attachedReference,
+  `${CHAT_EARLIER_QUOTE_REFERENCE_PREFIX}${enabled.earlierQuoteMarkdown}${CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX}`,
+);
+assert.ok(
+  attachedReference.length <= CHAT_EARLIER_QUOTE_MAX_CHARS,
+  'the attached reference including its wrapper must stay within the quote budget',
+);
 assert.match(enabledTranscript, /用户第 5 轮/);
 assert.doesNotMatch(enabledTranscript, /用户第 4 轮/);
+
+const closedPayload = ChatPrompts.buildModelFacingMessages({
+  systemPrompt: '角色底板',
+  apiMessages: [{
+    role: 'user',
+    content: '[2026-08-09 16:00] [聊天] 今天天气不错。',
+    sourceMessageId: 900,
+    sourceMessageType: 'text',
+  }],
+  earlierQuoteMarkdown: '',
+  currentUserMessageId: 900,
+});
+assert.deepEqual(closedPayload.messages, [
+  { role: 'system', content: '角色底板' },
+  { role: 'user', content: '[2026-08-09 16:00] [聊天] 今天天气不错。' },
+]);
+assert.equal('sourceMessageId' in closedPayload.messages[1], false);
+for (const currentUserMessageId of [900, 901]) {
+  const messages = ChatPrompts.buildModelFacingMessages({
+    systemPrompt: '角色底板',
+    apiMessages: [{ role: 'user', content: '原问题', sourceMessageId: 900 }],
+    currentUserMessageId,
+    earlierQuoteMarkdown: '字'.repeat(CHAT_EARLIER_QUOTE_MAX_CHARS),
+  }).messages;
+  assert.deepEqual(messages, [
+    { role: 'system', content: '角色底板' },
+    { role: 'user', content: '原问题' },
+  ], 'an oversized reference cannot bypass the budget via the system message');
+}
+
+const projectionUser = (id: number, content: string) => ({
+  role: 'user',
+  content,
+  sourceMessageId: id,
+  sourceMessageType: 'text',
+});
+const projectionQuote = enabled.earlierQuoteMarkdown;
+const projectWith = (
+  apiMessages: Array<{ role: string; content: unknown; sourceMessageId?: number; sourceMessageType?: string }>,
+  currentUserMessageId: number,
+  bilingualActive = false,
+) => ChatPrompts.buildModelFacingMessages({
+  systemPrompt: '稳定体系与角色',
+  apiMessages,
+  earlierQuoteMarkdown: projectionQuote,
+  currentUserMessageId,
+  bilingualActive,
+});
+const attachable = projectWith([
+  projectionUser(1, '[2026-08-09 15:00] [聊天] 早先问题'),
+  projectionUser(2, '[2026-08-09 16:00] [聊天] 当前问题'),
+], 2);
+const attachableUser = String(attachable.messages[2].content);
+assert.ok(attachableUser.startsWith(
+  `${CHAT_EARLIER_QUOTE_REFERENCE_PREFIX}${projectionQuote}${CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX}`,
+));
+assert.ok(attachableUser.endsWith('[2026-08-09 16:00] [聊天] 当前问题'));
+assert.equal(attachable.messages[0].content, '稳定体系与角色');
+assert.equal(attachable.messages[1].content, '[2026-08-09 15:00] [聊天] 早先问题');
+
+const wrongUser = projectWith([
+  projectionUser(1, '[2026-08-09 15:00] [聊天] 早先问题'),
+  projectionUser(2, '[2026-08-09 16:00] [聊天] 当前问题'),
+], 1);
+assert.equal(wrongUser.messages[1].content, '[2026-08-09 15:00] [聊天] 早先问题');
+assert.equal(wrongUser.messages[2].content, '[2026-08-09 16:00] [聊天] 当前问题');
+assert.match(String(wrongUser.messages[0].content), /更早的聊天原话/);
+
+const generationTurn = projectWith([
+  projectionUser(1, '[2026-08-09 16:00] [聊天] 当前问题'),
+  { role: 'assistant', content: '[2026-08-09 16:01] [聊天] 正在生成的回复', sourceMessageType: 'text' },
+], 1);
+assert.equal(generationTurn.messages[1].content, '[2026-08-09 16:00] [聊天] 当前问题');
+assert.match(String(generationTurn.messages[0].content), /更早的聊天原话/);
+
+const imageTurn = projectWith([{
+  role: 'user',
+  content: [{ type: 'text', text: '[2026-08-09 16:00] [User sent an image]' }],
+  sourceMessageId: 1,
+  sourceMessageType: 'image',
+}], 1);
+assert.deepEqual(imageTurn.messages[1].content, [
+  { type: 'text', text: '[2026-08-09 16:00] [User sent an image]' },
+]);
+assert.match(String(imageTurn.messages[0].content), /更早的聊天原话/);
+
+const cardTurn = projectWith([{
+  role: 'user',
+  content: '[2026-08-09 16:00] [用户分享了朋友圈内容]\n标题: 参考卡片',
+  sourceMessageId: 1,
+  sourceMessageType: 'social_card',
+}], 1);
+assert.equal(cardTurn.messages[1].content, '[2026-08-09 16:00] [用户分享了朋友圈内容]\n标题: 参考卡片');
+assert.match(String(cardTurn.messages[0].content), /更早的聊天原话/);
+
+const bilingualProjection = projectWith([
+  projectionUser(2, '[2026-08-09 16:00] [聊天] 当前问题'),
+], 2, true);
+assert.match(String(bilingualProjection.messages[1].content), /【玩家当前消息】/);
+const bilingualReminder = bilingualProjection.messages[bilingualProjection.messages.length - 1];
+assert.equal(bilingualReminder.role, 'system');
+assert.match(String(bilingualReminder.content), /Reminder: 每句话必须用/);
+assert.equal(bilingualProjection.messages.length, 3);
 
 const unmatchedScope: MessageRelationshipScope = {
   ...scope,
@@ -622,6 +756,11 @@ const budget = await prepareChatConversationContinuity({
 assert.ok(budget.diagnostic.earlierQuoteTurns >= 1);
 assert.ok(budget.diagnostic.earlierQuoteTurns <= 3);
 assert.ok(budget.diagnostic.earlierQuoteChars <= CHAT_EARLIER_QUOTE_MAX_CHARS);
+assert.ok(
+  budget.diagnostic.earlierQuoteChars + CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS
+  <= CHAT_EARLIER_QUOTE_MAX_CHARS,
+  'the selector budget must leave room for the provider wrapper',
+);
 
 const longTurnScope: MessageRelationshipScope = {
   ...scope,
@@ -1063,19 +1202,127 @@ const locate = '那支银灰色录音笔收哪儿了？';
 const previousSubject = '我说的是银灰色录音笔。';
 const priorLocation = [recorder + '放在书柜里。', '好，我记住了。'];
 const newLocation = ['我把它换了个位置，现在放在白色抽屉里。', '知道啦。'];
-const locateWith = (pairs: string[][], query = locate, previousUserText?: string) => {
-  const rows = pairs.flatMap((pair, i) => pair.map((text, j) =>
-    message(i * 2 + j + 1, j ? 'assistant' : 'user', text)));
-  return selectEarlierConversationQuotes({
-    turns: groupConversationTurns(rows), query, previousUserText, userName: '玩家', characterName: '角色',
-  }).turns.map(t => t.firstMessageId);
+const earlierQuoteTurnsFor = (pairs: string[][]) => {
+  let nextId = 1;
+  const rows = pairs.flatMap(pair => pair.map((text, j) =>
+    message(nextId++, j ? 'assistant' : 'user', text)));
+  return groupConversationTurns(rows);
 };
+const locateSelectionWith = (pairs: string[][], query = locate, previousUserText?: string) => (
+  selectEarlierConversationQuotes({
+    turns: earlierQuoteTurnsFor(pairs),
+    query,
+    previousUserText,
+    userName: '玩家',
+    characterName: '角色',
+  })
+);
+const locateWith = (pairs: string[][], query = locate, previousUserText?: string) => (
+  locateSelectionWith(pairs, query, previousUserText).turns.map(t => t.firstMessageId)
+);
 assert.deepEqual(locateWith([priorLocation, newLocation]), [1, 3]);
 assert.deepEqual(locateWith([['东西收好了。', recorder + '放在书柜里。'],
   ['我又换了个位置。', '后来挪到白色抽屉里了。']]), [1, 3]);
 const secondMove = ['我又换了个位置。', '现在放在绿色柜子里。'];
 assert.deepEqual(locateWith([priorLocation, newLocation, secondMove]), [1, 3, 5]);
 assert.deepEqual(locateWith([priorLocation, newLocation, secondMove, newLocation]), []);
+const movedOnce = locateSelectionWith([priorLocation, newLocation]);
+assert.match(movedOnce.markdown, /〔银灰色录音笔 · 更正后的位置：白色抽屉里〕/);
+assert.doesNotMatch(movedOnce.markdown, /最后一次更正/);
+const movedTwice = locateSelectionWith([priorLocation, newLocation, secondMove]);
+assert.match(movedTwice.markdown, /〔银灰色录音笔 · 更正后的位置：白色抽屉里〕/);
+assert.match(movedTwice.markdown, /最后一次更正的位置是『绿色柜子里』/);
+assert.ok(
+  movedTwice.markdown.indexOf('绿色柜子里')
+  < movedTwice.markdown.indexOf('最后一次更正的位置是'),
+  'only the final correction label moves after its original text',
+);
+
+const proposalAfterCorrection = [
+  '我把它换了个位置，现在放在白色抽屉里。',
+  '知道啦。',
+  '要不要改放在红色盒子里？',
+];
+const declinedProposal = [
+  priorLocation,
+  proposalAfterCorrection,
+  ['不用了。', '好。'],
+];
+const declinedSelection = locateSelectionWith(declinedProposal);
+assert.deepEqual(declinedSelection.turns.map(t => t.firstMessageId), [1, 3, 6]);
+assert.equal(declinedSelection.turns.length, 3, 'correction and refusal are two independent turns');
+assert.equal(new Set(declinedSelection.turns.map(t => t.firstMessageId)).size, 3);
+assert.match(declinedSelection.markdown, /要不要改放在红色盒子里？/);
+assert.match(declinedSelection.markdown, /不用了。/);
+assert.match(declinedSelection.markdown, /〔银灰色录音笔 · 更正后的位置：白色抽屉里〕/);
+assert.doesNotMatch(declinedSelection.markdown, /最后一次更正/);
+assert.ok(
+  declinedSelection.markdown.indexOf('〔银灰色录音笔 · 更正后的位置：白色抽屉里〕')
+  < declinedSelection.markdown.indexOf('玩家：我把它换了个位置，现在放在白色抽屉里。'),
+);
+assert.deepEqual(
+  locateWith([priorLocation, proposalAfterCorrection, ['不用了？', '好。']]),
+  [],
+  'a question that only looks like a refusal is not a refusal',
+);
+assert.deepEqual(
+  locateWith([
+    priorLocation,
+    ['我把它换了个位置。', '要不要放进布包？', '现在放在白色抽屉里。'],
+    ['不用了。', '好。'],
+  ]),
+  [],
+  'the special proposal path needs the player to state the completed value',
+);
+// Acceptance, ambiguity or a refusal that states another place cannot turn the
+// proposal into a correction, and must not present the older bookcase as final.
+for (const next of [
+  ['好啊。', '好。'],
+  ['好啊，那就改放红色盒子吧。', '好。'],
+  ['不用了，改放红色盒子吧。', '好。'],
+  ['再说吧。', '好。'],
+  ['好。', '不用。'],
+  ['嗯。', '不用了。'],
+  ['她说“不用了”。', '好。'],
+  ['白色抽屉里。', '好。'],
+] as string[][]) {
+  assert.deepEqual(locateWith([priorLocation, proposalAfterCorrection, next]), [], JSON.stringify(next));
+}
+assert.deepEqual(locateWith([priorLocation, proposalAfterCorrection]), []);
+assert.deepEqual(locateWith([priorLocation, proposalAfterCorrection, ['不用了，谢谢。', '好。']]), [1, 3, 6]);
+assert.deepEqual(
+  locateWith([priorLocation, newLocation, proposalAfterCorrection, ['不用了。', '好。']]),
+  [],
+  'a declined correction that would make a fourth turn takes the whole group out',
+);
+const declinedTurns = earlierQuoteTurnsFor(declinedProposal);
+const gapDeclined = declinedTurns.map((turn, index) => (
+  index === 2 ? { ...turn, afterDateGap: true } : turn
+));
+assert.deepEqual(
+  selectEarlierConversationQuotes({
+    turns: gapDeclined, query: locate, userName: '玩家', characterName: '角色',
+  }).turns,
+  [],
+  'a date-gap boundary keeps the declined proposal unproven',
+);
+const replyToDeclined = declinedTurns.map((turn, index) => (
+  index === 2
+    ? {
+      ...turn,
+      messages: turn.messages.map((item, itemIndex) => (
+        itemIndex === 0 ? { ...item, replyTo: { id: 999_999, content: '外部引用', name: '角色' } } : item
+      )),
+    }
+    : turn
+));
+assert.deepEqual(
+  selectEarlierConversationQuotes({
+    turns: replyToDeclined, query: locate, userName: '玩家', characterName: '角色',
+  }).turns,
+  [],
+  'a refusal that replies outside the correction boundary is not evidence',
+);
 assert.deepEqual(locateWith([priorLocation, ['我把红色相机换了个位置，现在放在白色抽屉里。', '知道啦。']]), [1]);
 assert.deepEqual(locateWith([priorLocation, ['要不换个位置？', '现在放在白色抽屉里。']]), [1]);
 assert.deepEqual(locateWith([priorLocation, ['聊聊相机吧。', '好。'], newLocation]), [1]);
@@ -1387,7 +1634,10 @@ for (const marker of [
 }
 const noisyProvider = providerMessagesFor(noisyRecall);
 const noisySystem = String(noisyProvider.messages[0].content);
-assert.match(noisySystem, /蓝色文件夹/);
+const noisyUserMessages = noisyProvider.messages.filter(item => item.role === 'user');
+const noisyUser = String(noisyUserMessages[noisyUserMessages.length - 1]?.content);
+assert.doesNotMatch(noisySystem, /蓝色文件夹/);
+assert.match(noisyUser, /蓝色文件夹/);
 for (const marker of [
   '其他面具噪音',
   '群聊噪音',
@@ -1399,6 +1649,7 @@ for (const marker of [
   '同范围闲聊噪音',
 ]) {
   assert.doesNotMatch(noisySystem, new RegExp(marker));
+  assert.doesNotMatch(noisyUser, new RegExp(marker));
 }
 
 // Ten thousand noise rows still stop at the explicit raw cursor cap instead of
@@ -3729,11 +3980,19 @@ assert.match(chatRuntimeSource, /earlierQuoteWeeks: char\.earlierQuoteRecallWeek
 assert.match(chatRuntimeSource, /hideBeforeMessageId: char\.hideBeforeMessageId/);
 assert.match(chatRuntimeSource, /continuity\.markdown/);
 assert.match(chatRuntimeSource, /continuity\.earlierQuoteMarkdown/);
-assert.ok(
-  chatRuntimeSource.indexOf('continuity.markdown')
-  < chatRuntimeSource.indexOf('continuity.earlierQuoteMarkdown'),
-  'quote block must be appended after the continuity capsule',
+assert.match(chatRuntimeSource, /earlierQuoteMarkdown,/);
+assert.match(chatRuntimeSource, /currentUserMessageId: initiatingUserMessage\?\.id/);
+assert.doesNotMatch(
+  chatRuntimeSource,
+  /systemPrompt \+= `\\n\\n\$\{continuity\.earlierQuoteMarkdown\}/,
+  'the quote block must move into the shared provider projection, not the system prompt',
 );
+assert.match(domainContinuitySource, /earlierQuoteFinalCorrectionLabel/);
+assert.match(domainContinuitySource, /earlierQuoteDeclinedProposal/);
+assert.match(domainContinuitySource, /CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS/);
+assert.match(continuityContractSource, /【应用提供的参考资料 · 历史聊天】/);
+assert.match(continuityContractSource, /【历史记录结束】/);
+assert.match(continuityContractSource, /最后一次更正/);
 assert.match(chatRuntimeSource, /Math\.max\(1, contextMsgs\.length\)/);
 assert.match(chatRuntimeSource, /const fullHistory = await readScopedAllMessages\(\)/);
 assert.match(
