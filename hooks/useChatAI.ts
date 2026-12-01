@@ -581,6 +581,7 @@ export const useChatAI = ({
                 && (!char.hideBeforeMessageId || message.id >= char.hideBeforeMessageId)
             ));
             let deliveredLiveMessages = providedLiveMessages.slice(-limit);
+            let earlierQuoteMarkdown = '';
             if (selectorRelationshipScope && char.id) {
                 try {
                     const fullHistory = await readScopedAllMessages();
@@ -593,15 +594,14 @@ export const useChatAI = ({
                         userName: userProfile.name,
                         characterName: char.name,
                         earlierQuoteRecall: char.earlierQuoteRecallEnabled === true,
+                        currentUserMessageId: initiatingUserMessage?.id,
                         earlierQuoteWeeks: char.earlierQuoteRecallWeeks,
                         hideBeforeMessageId: char.hideBeforeMessageId,
                     });
                     deliveredLiveMessages = continuity.recentMessages;
+                    earlierQuoteMarkdown = continuity.earlierQuoteMarkdown;
                     if (continuity.markdown) {
                         systemPrompt += `\n\n${continuity.markdown}\n`;
-                    }
-                    if (continuity.earlierQuoteMarkdown) {
-                        systemPrompt += `\n\n${continuity.earlierQuoteMarkdown}\n`;
                     }
                     console.log(
                         `🧶 [Chat Continuity] trigger=${continuity.diagnostic.trigger}`
@@ -642,6 +642,8 @@ export const useChatAI = ({
                 systemPrompt,
                 apiMessages,
                 bilingualActive: Boolean(bilingualActive),
+                earlierQuoteMarkdown,
+                currentUserMessageId: initiatingUserMessage?.id,
             });
 
             // Debug: Log context composition

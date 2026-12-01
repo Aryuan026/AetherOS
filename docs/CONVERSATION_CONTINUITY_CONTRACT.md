@@ -55,10 +55,12 @@ two or three weeks only; missing/legacy values read as one week and runtime
 normalization clamps abnormal values to 1..3. The range travels with the
 Character record and whole-device backup.
 
-When on, one bounded reverse scan (newest message to oldest, existing IndexedDB
-reverse-cursor pattern) feeds the selector. The read stops at the earliest
-allowed time, the hard raw cursor-visit cap, the hard raw text-character cap, or
-the candidate budgets, whichever comes first. Candidate budgets are charged only
+When on, one bounded reverse scan in insertion order feeds the selector. Check
+each row's event time against the inclusive week window ending at the current
+user turn. An expired, future or undated row uses raw budget only. Out-of-order
+writes cannot end the walk early. The diagnostic `day` means the cursor was
+exhausted after skipping dates; a raw or candidate budget takes precedence.
+Candidate budgets are charged only
 for rows that pass the exact-scope/exclusion filter: the read rejects hidden,
 historical-import, proactive, Date/Call, `hideBeforeMessageId` and other-scope
 rows before they can consume the 900-message / 32,000-character candidate
@@ -129,18 +131,56 @@ surface. Deep synonym-only paraphrases and category paraphrases may also
 honestly abstain. There is no document-frequency threshold, no topic/synonym
 dictionary, no private-topic list, and no domain blacklist.
 
+After a direct miss, a short pronoun question about one detail may reuse the
+subject explicitly selected in the preceding eligible user turn, within the
+same window and relationship. The selector reuses the in-memory candidates.
+A direct fact can travel with its immediately adjacent, same-slot corrections.
+Short acknowledgements leave the source intact. The complete turns share the
+normal delivery budget, including source labels and the literal corrected
+value. A chain that cannot fit is skipped as a unit. An unrelated subject,
+proposal or gap in scoped history cannot establish a correction. These
+adaptations draw on AsherieSystem #638/#644 and the time-order
+checks in Hermes `7d37db95`; the browser implementation is independent.
+
+A player's explicitly completed move may be followed by a character suggestion
+and the player's immediate, explicit refusal, for example correction ->
+“要不要…” -> “不用了”. That boundary delivers the correction turn and the
+player's refusal as separate complete turns, so the group occupies three turns
+including the source. The character's suggestion never supplies the corrected
+value. Acceptance, an ambiguous answer, a quoted or character-voice refusal, a
+restated or different value, a gap, or any group that would grow to four turns
+makes the whole group abstain instead of presenting the older address as the
+confirmed latest one. Only a player's own plain refusal can close this boundary;
+a question such as `不用了？`, a quoted refusal, a character's “不用”, or a
+player's “好” cannot be combined into one. In this special proposal path the
+player must state the completed change and its literal value in the player's
+own message; the character may only acknowledge or make the proposal. A
+character-supplied location, even inside the same turn, is not the player's
+completed move. The ordinary cross-speaker correction path remains available
+only when there is no such proposal.
+
+When a correction chain contains more than one correction, only the final
+correction's existing label moves after that correction's original text. The
+label is rendered from the literal value already proven by the structured
+correction check, not parsed from quoted text:
+`〔这段聊天里，{实体}最后一次更正的位置是『{值}』〕` (or `时间` instead of
+`位置`). A single correction keeps its existing prefix label. Earlier
+correction labels stay in their existing position; label-like text inside a
+quoted message is never interpreted as a label.
+
 The admitted candidate window is filtered to the exact relationship scope and
 still excludes hidden, historical-import, proactive, Date/Call and
 `hideBeforeMessageId` evidence, non-quotable message types, the latest ten
 complete turns and already-delivered raw messages. Scan truncation drops a
 leading partial turn. A selected turn is never clipped by the 1,200-character
-delivery budget; an over-budget turn is skipped whole. At most three complete
-turns are delivered with the fixed safety boundary text, after the continuity
-capsule and before recent raw turns. The block is explicitly labeled as earlier
-chat wording for concrete detail only, never durable memory, current Character
-Life, narrative truth, behavior requirements or tool permission, and may not be
-written back as memory truth. Other surfaces remain HOLD and must not borrow
-this Chat-only block.
+delivery budget; an over-budget turn is skipped whole. The 1,200-character
+limit also covers the provider-only reference wrapper, so the selected quote
+body is smaller when a hit will be attached to the current user turn. At most three complete turns
+are delivered with the fixed safety boundary text. The
+block is explicitly labeled as earlier chat wording for concrete detail only,
+never durable memory, current Character Life, narrative truth, behavior
+requirements or tool permission, and may not be written back as memory truth.
+Other surfaces remain HOLD and must not borrow this Chat-only block.
 
 The selector never fetches, persists, summarizes, writes memory or promotes
 anything. Disabled, unmatched, over-budget and local failure paths return an
@@ -155,17 +195,42 @@ earlier-quote lookback is bounded in this checkpoint.
 
 ## Model-facing Position
 
-When the optional earlier-quote setting is on, the Chat request order is:
+The shared `buildModelFacingMessages` projection owns the final provider order.
+When the optional earlier-quote setting is on and the captured current turn is a
+qualified plain-text user message, the order is:
 
-1. character identity, mounted canon, relationship memory and current trusted
-   projections;
-2. the foreground continuity capsule, explicitly labeled as non-memory and
-   non-current truth;
-3. the bounded earlier verbatim quote block, explicitly labeled as detail-only;
-4. the latest ten complete turns and the current user message.
+1. the system message: character identity, mounted canon, relationship memory,
+   current trusted projections and the foreground continuity capsule, all
+   explicitly labeled as non-memory and non-current truth;
+2. the recent complete turns, with the current user turn last;
+3. on that exact current user turn only, a provider-only reference prefix:
 
-With the setting off, the order is unchanged from the original capsule plus
-recent-turn contract.
+   ```
+   【应用提供的参考资料 · 历史聊天】
+   {existing quote block}
+   【历史记录结束】
+
+   【玩家当前消息】
+   {original provider user text}
+   ```
+
+4. the bilingual output reminder last, unchanged, when active.
+
+The quote block is not appended to the first system message in this qualified
+case. The provider user text keeps its original time and source label (for
+example `[2026-08-09 16:00] [聊天]`) and its original wording after
+`【玩家当前消息】`; the reference never impersonates player speech. It exists
+only in the provider projection and is never written to Chat messages, history,
+memory, a capsule or a later generation turn.
+
+Attachment fails closed. The reference is attached only when the last provider
+turn is the captured current user message, has user role, a text message
+type and plain string content. An image/card turn, another user message, an assistant/generation turn
+or a missing current-message id retains the previously verified system-side
+quote boundary and leaves the original user message untouched. When the setting
+is off, no hit is selected or the quote is not attachable, the payload is
+identical to the original capsule-plus-recent-turn shape. No extra provider
+request is made.
 
 Recent raw messages override the capsule. The capsule cannot create reminders,
 tool authority, current motives, Character Life, Narrative runs, relationship
@@ -183,7 +248,7 @@ point inside an App.
 
 | Surface | Continuity input position | Surface-owned continuation | Write-back boundary | Status |
 | --- | --- | --- | --- | --- |
-| Chat | after trusted stable/current projections, before recent raw turns | Chat capsule + latest ten complete turns | live messages remain source evidence; MemoryDM/Dreaming decide later promotion | implemented |
+| Chat | after trusted stable/current projections, before recent raw turns; an optional quote hit attaches to the current provider user turn | Chat capsule + latest ten complete turns | live messages remain source evidence; MemoryDM/Dreaming decide later promotion | implemented |
 | Proactive message | after current Life/availability and scoped memory, before one opening seed | a tiny remote-thread handoff; no raw Chat dump | successful message becomes scoped live evidence, not a capsule rewrite | slot fixed, runtime HOLD |
 | Call | once at call start, after role base and current availability, before call transcript | call session transcript and a call-session keepsake | saved call evidence may be seen by later Chat selection; the call never edits the Chat capsule | slot fixed, runtime HOLD |
 | Date / 见面 | once when a new/resumed scene is compiled, after current Life and route context, before scene-local recent turns | resumable Date session state | played Date evidence enters Daily Archive/MemoryDM; it does not become remote-chat current truth | slot fixed, runtime HOLD |

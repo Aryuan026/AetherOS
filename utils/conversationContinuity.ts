@@ -172,14 +172,30 @@ const isEarlierQuoteRecallMessage = (
 
 export const buildEarlierQuoteRecallTurns = (input: {
   messages: readonly Message[];
+  dateGaps?: ReadonlyMap<number, boolean>;
   scope: HistoryScope;
   hideBeforeMessageId?: number;
 }): ConversationTurn[] => {
   const scopedLiveMessages = input.messages.filter(message => (
     isEarlierQuoteRecallMessage(message, input.scope, input.hideBeforeMessageId)
   ));
-  const completeTurns = groupConversationTurns(scopedLiveMessages)
-    .filter(turn => turn.messages[0]?.role === 'user');
+  const completeTurns: ConversationTurn[] = [];
+  let start = 0;
+  let afterDateGap = false;
+  const finishSegment = (end: number, missingAssistant: boolean) => {
+    const segment = groupConversationTurns(scopedLiveMessages.slice(start, end));
+    if (missingAssistant) segment.pop();
+    const whole = segment.filter(turn => turn.messages[0]?.role === 'user');
+    if (afterDateGap && whole.length) whole[0] = { ...whole[0], afterDateGap: true };
+    completeTurns.push(...whole);
+    start = end;
+    afterDateGap = true;
+  };
+  if (input.dateGaps?.size) scopedLiveMessages.forEach((message, i) => {
+    const interrupted = input.dateGaps?.get(message.id);
+    if (interrupted !== undefined) finishSegment(i, interrupted);
+  });
+  finishSegment(scopedLiveMessages.length, input.dateGaps?.get(Infinity) === true);
   return completeTurns.slice(
     0,
     Math.max(0, completeTurns.length - CHAT_CONTINUITY_RECENT_TURNS),
@@ -190,12 +206,14 @@ export const readEarlierQuoteRecallWindow = async (input: {
   scope: HistoryScope;
   weeks?: unknown;
   anchorTimestamp: number;
+  throughMessageId?: number;
   hideBeforeMessageId?: number;
 }): Promise<EarlierQuoteRecallWindow> => {
   const weeks = normalizeEarlierQuoteWeeks(input.weeks);
   const scan = await DB.getBoundedRecentMessagesByCharId({
     charId: input.scope.charId,
     since: earlierQuoteCutoff(input.anchorTimestamp, weeks),
+    until: input.anchorTimestamp,
     maxMessages: CHAT_EARLIER_QUOTE_SCAN_MAX_MESSAGES,
     maxChars: CHAT_EARLIER_QUOTE_SCAN_MAX_CHARS,
     maxVisits: CHAT_EARLIER_QUOTE_SCAN_MAX_VISITS,
@@ -204,12 +222,13 @@ export const readEarlierQuoteRecallWindow = async (input: {
       message,
       input.scope,
       input.hideBeforeMessageId,
-    ),
+    ) && (input.throughMessageId === undefined || message.id <= input.throughMessageId),
   });
   return {
     weeks,
     turns: buildEarlierQuoteRecallTurns({
       messages: scan.messages,
+      dateGaps: scan.dateGaps,
       scope: input.scope,
       hideBeforeMessageId: input.hideBeforeMessageId,
     }),
@@ -232,6 +251,8 @@ export const prepareChatConversationContinuity = async (input: {
   characterName: string;
   /** Chat-only opt-in. Off by default; no fetch and no persistence. */
   earlierQuoteRecall?: boolean;
+  /** Captured by the initiating Chat send, even if a backfill lands concurrently. */
+  currentUserMessageId?: number;
   /** Human-visible lookback range; normalized to 1..3 here, not only in UI. */
   earlierQuoteWeeks?: unknown;
   /** Prefetched bounded window; production lets this function read it once. */
@@ -254,9 +275,18 @@ export const prepareChatConversationContinuity = async (input: {
   });
   const earlierQuoteEnabled = input.earlierQuoteRecall === true;
   const earlierQuoteWeeks = normalizeEarlierQuoteWeeks(input.earlierQuoteWeeks);
-  const latestUserMessage = earlierQuoteEnabled
-    ? [...scopedLiveMessages].reverse().find(message => message.role === 'user')
-    : undefined;
+  let latestUserMessage: Message | undefined;
+  let priorUser: Message | undefined;
+  for (let i = scopedLiveMessages.length - 1; earlierQuoteEnabled && i >= 0; i--) {
+    const message = scopedLiveMessages[i];
+    if (message.role !== 'user') continue;
+    if (!latestUserMessage && input.currentUserMessageId !== undefined && message.id !== input.currentUserMessageId) continue;
+    if (!latestUserMessage) latestUserMessage = message;
+    else {
+      priorUser = message;
+      break;
+    }
+  }
   const earlierQuoteQuery = latestUserMessage?.type === 'text'
     && typeof latestUserMessage.content === 'string'
       ? latestUserMessage.content
@@ -274,6 +304,7 @@ export const prepareChatConversationContinuity = async (input: {
         scope: input.scope,
         weeks: earlierQuoteWeeks,
         anchorTimestamp: earlierQuoteAnchor,
+        throughMessageId: input.currentUserMessageId,
         hideBeforeMessageId: input.hideBeforeMessageId,
       });
     } catch (error) {
@@ -306,6 +337,12 @@ export const prepareChatConversationContinuity = async (input: {
       return selectEarlierConversationQuotes({
         turns: earlierQuoteCandidates,
         query: earlierQuoteQuery,
+        previousUserText: priorUser?.type === 'text'
+          && !latestUserMessage?.replyTo
+          && priorUser.timestamp >= earlierQuoteCutoff(earlierQuoteAnchor, earlierQuoteWeeks)
+          && priorUser.timestamp <= earlierQuoteAnchor
+          && isEarlierQuoteRecallMessage(priorUser, input.scope, input.hideBeforeMessageId)
+          ? priorUser.content : undefined,
         userName: input.userName,
         characterName: input.characterName,
         excludeMessageIds: new Set(deliveredMessages.map(message => message.id)),

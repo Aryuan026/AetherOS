@@ -36,6 +36,8 @@ export interface ConversationContinuitySurfaceContract {
 }
 
 export interface ConversationTurn {
+  /** Earlier-quote window skipped same-scope history immediately before this segment. */
+  readonly afterDateGap?: boolean;
   readonly messages: readonly Message[];
   readonly firstMessageId: number;
   readonly lastMessageId: number;
