@@ -1541,11 +1541,14 @@ assert.equal(summaryMentionsEarlierQuoteSlot({
 
 for (const [summary, entity, time] of [
   ['山影展览指南的签售时间是周一。', '山影展览', true],
+  ['流星桥展览定在周三下午四点。', '星桥展览', true],
   ['山影展览提到隔壁音乐会周一开场。', '山影展览', true],
   ['银灰色录音笔保护盒放在白色抽屉里。', '银灰色录音笔', false],
 ] as const) {
   assert.equal(summaryMentionsEarlierQuoteSlot({ summary, entity, time }), false);
 }
+
+assert.ok(summaryMentionsEarlierQuoteSlot({ summary: '玩家确认星桥展览周三下午四点开场。', entity: '星桥展览', time: true }));
 
 const newerSummaryScope = summaryFixScopeFor('show-newer');
 const newerSummaryMessages = summaryFixMessages(newerSummaryScope, [

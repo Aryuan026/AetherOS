@@ -1008,6 +1008,8 @@ export const summaryMentionsEarlierQuoteSlot = (input: {
   if (!entity) return false;
   return earlierQuoteClauses(input.summary.toLowerCase()).some(clause => {
     for (let at = clause.indexOf(entity); at >= 0; at = clause.indexOf(entity, at + entity.length)) {
+      const before = clause.slice(0, at);
+      if (/[\p{L}\p{N}]$/u.test(before) && !/(?:把|将|说|提到|确认|提醒)$/.test(before)) continue;
       const tail = clause.slice(at + entity.length).trimStart();
       if (input.time) {
         if (STARTS_WITH_TIME.test(tail.replace(SUMMARY_TIME_PREDICATE, ''))) return true;
