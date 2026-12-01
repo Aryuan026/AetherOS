@@ -452,10 +452,7 @@ const buildEarlierQuoteTurnEvidence = (input: {
       return `${speaker}：${item.text}`;
     }).join('\n'),
     signature: textMessages.map(item => item.text).join('\u0001'),
-    messages: textMessages.map(item => {
-      const text = item.text.toLowerCase();
-      return { clauses: earlierQuoteClauses(text) };
-    }),
+    messages: textMessages.map(item => ({ clauses: earlierQuoteClauses(item.text) })),
   };
 };
 
@@ -615,7 +612,8 @@ const earlierQuoteLocationEvidence = (
   }
   const relation = EARLIER_QUOTE_LOCATION_RELATION.exec(after);
   if (!relation) return false;
-  if (!earlierQuoteGapEmpty(after.slice(0, relation.index))) return false;
+  const relationGap = after.slice(0, relation.index).replace(/^(?:后来|现在|已经|又)+/, '');
+  if (!earlierQuoteGapEmpty(relationGap)) return false;
   const rest = after.slice(relation.index + relation[0].length);
   if (
     !/(?:在|到|进|入|于|下|上|里|旁|边|第)/.test(relation[0])
@@ -677,7 +675,8 @@ const earlierQuoteAskMatches = (
   if (ask.entity.length === 0) return null;
   let variant: EarlierQuoteEntityMatchKind | null = null;
   for (const message of item.messages) {
-    for (const clause of message.clauses) {
+    for (const original of message.clauses) {
+      const clause = original.toLowerCase();
       for (const match of earlierQuoteEntityMatches(ask.entity, clause)) {
         if (!earlierQuoteEvidenceIn(clause, ask, match)) continue;
         if (match.kind === 'exact') return 'exact';
@@ -764,13 +763,73 @@ const earlierQuoteHasAskShape = (query: string): boolean => {
   return earlierQuoteContentRuns(query).join('').length >= 4;
 };
 
-export const selectEarlierConversationQuotes = (input: {
+// A prior human turn may supply one explicitly named subject for a short detail question.
+const followupQuery = (query: string, previous: string): string | undefined => {
+  const detail = /^(?:那|所以)?它(?:这回|这次|后来)?((?:收|放|搁|藏|约)?(?:在)?哪(?:儿|里|天)|几点|多少钱)(?:了|来着|呢|啊|呀)*[？?。！!]*$/.exec(query);
+  const named = /^(?:我(?:刚才|现在)?(?:说的是|指的是|问的是|选的是)|我们(?:说的是|刚才聊的是))([^，,。！？?!；;：:\s]{2,40})[。！!]*$/.exec(previous.trim());
+  if (!detail || !named || /以及|还是|或者|和|与|、|另一个|不是|换成|它|那件事/.test(named[1])) return;
+  return named[1] + detail[1] + '？';
+};
+
+// An adjacent correction can accompany a directly proven fact. Require the
+// source to end on that subject and the next speaker to continue the same slot.
+const acknowledgement = (clauses: readonly string[]) => clauses.length > 0 && clauses.every(c =>
+  /^(?:嗯+|好|可以|知道|收到|记住|明白|了解|我(?:知道|记住|明白|了解))(?:的|了|啦|哦|啊|呀)*$/.test(c));
+
+const endsOnSubject = (source: EarlierQuoteTurnEvidence, ask: EarlierQuoteAsk): boolean => {
+  if ((!ask.location && !ask.time) || ask.details.length) return false;
+  let i = source.messages.length - 1;
+  while (i > 0 && acknowledgement(source.messages[i].clauses)) i--;
+  const lastClauses = source.messages[i].clauses;
+  const last = (lastClauses[lastClauses.length - 1] ?? '').toLowerCase();
+  const previous = source.turn.messages[i];
+  return !/[?？]/.test(previous.content) && last.startsWith(ask.entity)
+    && !/和|与|、|以及|另外|但是|而/.test(last)
+    && earlierQuoteEvidenceIn(last, ask, { kind: 'exact', start: 0, end: ask.entity.length });
+};
+
+// Return the literal answer span, so the label cannot supply an inferred value.
+const correctedDetail = (source: EarlierQuoteTurnEvidence, next: EarlierQuoteTurnEvidence, ask: EarlierQuoteAsk): string => {
+  const previous = source.turn.messages[source.turn.messages.length - 1];
+  if (next.turn.messages[0].timestamp < previous.timestamp) return '';
+  if (next.turn.messages.some(m => m.replyTo && ![...source.turn.messages, ...next.turn.messages]
+    .some(ref => ref.id === m.replyTo?.id))) return '';
+  const clauses = next.messages.filter(message => !acknowledgement(message.clauses)).flatMap(message => message.clauses);
+  if (!clauses.length || clauses.length > 3) return '';
+  const change = ask.time
+    ? /^(?:(?:我|我们)?(?:后来|现在|已经|又|刚)?(?:把它)?(?:改期|改了时间|改了个时间|换了个时间|换个时间|推迟了|提前了))了?$/
+    : /^(?:(?:我|我们)?(?:后来|现在|已经|又|刚)?(?:把它|给它)?(?:换了个位置|换个位置|挪了位置|移动了位置|换了地方))了?$/;
+  const update = /^(?:它|我把它|我们把它)?(?:后来|现在|已经|又|刚刚)?(?:挪到|移到|放在|放到|改到|改在|改成|改为|推迟到|提前到)([^，。！？?！]{1,32})$/;
+  // An unqualified reply such as “放在…” needs an explicit change in the
+  // preceding clause. The correction itself must be stated, not proposed.
+  if (next.turn.messages.some(m => /[？?]|如果|要不|可能|打算|准备|不如|听说|或者|还是|要不要|吗|对吧/.test(m.content))) return '';
+  const answer = clauses[clauses.length - 1];
+  if (!clauses.slice(0, -1).every(c => change.test(c))) return '';
+  if (clauses.length === 1 && !/^(?:它|我把它|我们把它|后来|现在|已经|又)/.test(answer)) return '';
+  const value = update.exec(answer)?.[1];
+  if (!value || /[和与、]|另外|还有|因为|但是|的话|或许|可能|也许|[吗吧呢]/.test(value)) return '';
+  const valid = ask.time ? EARLIER_QUOTE_TIME_EVIDENCE.test(value)
+    : !EARLIER_QUOTE_TIME_EVIDENCE.test(value) && /(?:里|上|下|内|外|旁|边|面|处|间|室|馆|店|站|楼|层|柜|架|箱|袋)(?:了)?$/.test(value);
+  return valid ? value : '';
+};
+
+interface QuoteSelectionInput {
   turns: readonly ConversationTurn[];
   query: string;
+  previousUserText?: string;
   userName: string;
   characterName: string;
   excludeMessageIds?: ReadonlySet<number>;
-}): EarlierConversationQuoteSelection => {
+}
+
+export const selectEarlierConversationQuotes = (input: QuoteSelectionInput): EarlierConversationQuoteSelection => {
+  const direct = selectQuoteMatches(input);
+  if (direct.turns.length || !input.previousUserText) return direct;
+  const query = followupQuery(input.query.trim(), input.previousUserText);
+  return query ? selectQuoteMatches({ ...input, query }) : direct;
+};
+
+const selectQuoteMatches = (input: QuoteSelectionInput): EarlierConversationQuoteSelection => {
   const query = input.query.replace(/\s+/g, ' ').trim();
   if (!query || input.turns.length === 0) {
     return EMPTY_EARLIER_QUOTE_SELECTION;
@@ -783,8 +842,8 @@ export const selectEarlierConversationQuotes = (input: {
   const maxBodyChars = CHAT_EARLIER_QUOTE_MAX_CHARS - CHAT_EARLIER_QUOTE_HEADER.length - 1;
   const excludedIds = input.excludeMessageIds;
   const seenTurnText = new Set<string>();
-  const candidates: Array<{ turn: ConversationTurn; score: number; rendered: string }> = [];
-  const evidence: EarlierQuoteTurnEvidence[] = [];
+  const candidates: Array<{ item: EarlierQuoteTurnEvidence; score: number; revisions: EarlierQuoteTurnEvidence[]; subject: string }> = [];
+  const byTurn = new Map<ConversationTurn, EarlierQuoteTurnEvidence>();
 
   for (const turn of input.turns) {
     if (excludedIds && turn.messages.some(message => excludedIds.has(message.id))) continue;
@@ -793,19 +852,16 @@ export const selectEarlierConversationQuotes = (input: {
       userName: input.userName,
       characterName: input.characterName,
     });
-    if (item) evidence.push(item);
+    if (item) byTurn.set(turn, item);
   }
-  if (evidence.length === 0) return EMPTY_EARLIER_QUOTE_SELECTION;
+  if (!byTurn.size) return EMPTY_EARLIER_QUOTE_SELECTION;
 
-  const pushCandidate = (item: EarlierQuoteTurnEvidence, score: number): void => {
-    if (seenTurnText.has(item.signature)) return;
-    seenTurnText.add(item.signature);
-    candidates.push({ turn: item.turn, score, rendered: item.rendered });
-  };
-
-  const strongCandidates: Array<{ item: EarlierQuoteTurnEvidence; score: number }> = [];
-  for (const item of evidence) {
+  for (const [index, turn] of input.turns.entries()) {
+    const item = byTurn.get(turn);
+    if (!item) continue;
     let score = 0;
+    let revisions: EarlierQuoteTurnEvidence[] = [];
+    let subject = '';
     for (const ask of asks) {
       const match = earlierQuoteAskMatches(item, ask);
       if (!match) continue;
@@ -814,8 +870,24 @@ export const selectEarlierConversationQuotes = (input: {
         0,
       ) + (match === 'exact' ? 1000 : 0);
       if (askScore > score) score = askScore;
+      if (match !== 'exact' || !endsOnSubject(item, ask)) continue;
+      const chain: EarlierQuoteTurnEvidence[] = [];
+      let previous = item;
+      for (let i = index + 1; i < input.turns.length; i++) {
+        const next = byTurn.get(input.turns[i]);
+        if (!next || next.turn.afterDateGap) break;
+        const value = correctedDetail(previous, next, ask);
+        if (!value) break;
+        chain.push({ ...next, rendered: `〔${ask.entity} · 更正后的${ask.time ? '时间' : '位置'}：${value}〕\n${next.rendered}` });
+        if (chain.length >= CHAT_EARLIER_QUOTE_MAX_TURNS) break;
+        previous = next;
+      }
+      if (chain.length > revisions.length) {
+        revisions = chain;
+        subject = ask.entity;
+      }
     }
-    if (score > 0) strongCandidates.push({ item, score });
+    if (score > 0) candidates.push({ item, score, revisions, subject });
   }
 
   const byScore = (
@@ -827,29 +899,26 @@ export const selectEarlierConversationQuotes = (input: {
     || left.item.turn.firstMessageId - right.item.turn.firstMessageId
   );
 
-  if (strongCandidates.length > 0) {
-    strongCandidates.sort(byScore);
-    for (const candidate of strongCandidates) pushCandidate(candidate.item, candidate.score);
-  }
-
-  if (candidates.length === 0) return EMPTY_EARLIER_QUOTE_SELECTION;
-
-  candidates.sort((left, right) => (
-    right.score - left.score
-    || right.turn.lastMessageId - left.turn.lastMessageId
-    || left.turn.firstMessageId - right.turn.firstMessageId
-  ));
+  candidates.sort(byScore);
 
   const selected: Array<{ turn: ConversationTurn; rendered: string }> = [];
   let bodyChars = 0;
   for (const candidate of candidates) {
     if (selected.length >= CHAT_EARLIER_QUOTE_MAX_TURNS || bodyChars >= maxBodyChars) break;
-    const separator = selected.length > 0 ? 2 : 0;
-    if (bodyChars + separator + candidate.rendered.length > maxBodyChars) {
-      continue;
+    if (candidate.revisions.length >= CHAT_EARLIER_QUOTE_MAX_TURNS) continue;
+    const group = [candidate.item, ...candidate.revisions].filter(item => !seenTurnText.has(item.signature))
+      .map(item => ({
+        ...item,
+        rendered: item === candidate.item && candidate.revisions.length
+          ? `〔${candidate.subject} · 更正前〕\n${item.rendered}` : item.rendered,
+      }));
+    const cost = group.reduce((n, item, i) => n + item.rendered.length + (selected.length || i ? 2 : 0), 0);
+    if (selected.length + group.length > CHAT_EARLIER_QUOTE_MAX_TURNS || bodyChars + cost > maxBodyChars) continue;
+    for (const item of group) {
+      selected.push(item);
+      seenTurnText.add(item.signature);
     }
-    selected.push({ turn: candidate.turn, rendered: candidate.rendered });
-    bodyChars += separator + candidate.rendered.length;
+    bodyChars += cost;
   }
   if (selected.length === 0) return EMPTY_EARLIER_QUOTE_SELECTION;
 

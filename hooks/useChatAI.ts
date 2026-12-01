@@ -593,6 +593,7 @@ export const useChatAI = ({
                         userName: userProfile.name,
                         characterName: char.name,
                         earlierQuoteRecall: char.earlierQuoteRecallEnabled === true,
+                        currentUserMessageId: initiatingUserMessage?.id,
                         earlierQuoteWeeks: char.earlierQuoteRecallWeeks,
                         hideBeforeMessageId: char.hideBeforeMessageId,
                     });

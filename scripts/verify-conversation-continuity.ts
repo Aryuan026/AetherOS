@@ -1044,6 +1044,90 @@ assert.deepEqual(
 assert.equal(boundaryScan.truncatedBy, 'day');
 assert.equal(boundaryScan.scannedMessages, 3);
 
+// Inserted later does not imply that the event happened later. Neither a
+// backfilled group message nor a future-dated row may hide a valid old detail.
+await seedMessagesDirect([
+  { ...boundaryMessages[0], id: 3_000_003, timestamp: boundarySince - 30 },
+  { ...boundaryMessages[2], id: 3_000_004, timestamp: quoteAnchor + 100 },
+]);
+const unorderedScan = await DB.getBoundedRecentMessagesByCharId({
+  charId: boundaryScope.charId, since: boundarySince, until: quoteAnchor,
+  maxMessages: 900, maxChars: 32000, maxVisits: 1800, maxRawChars: 64000,
+});
+assert.deepEqual(unorderedScan.messages.map(m => m.id), [3_000_001, 3_000_002]);
+assert.equal(unorderedScan.scannedMessages, 5);
+assert.equal(unorderedScan.admittedMessages, 2);
+
+const recorder = '银灰色录音笔';
+const locate = '那支银灰色录音笔收哪儿了？';
+const previousSubject = '我说的是银灰色录音笔。';
+const priorLocation = [recorder + '放在书柜里。', '好，我记住了。'];
+const newLocation = ['我把它换了个位置，现在放在白色抽屉里。', '知道啦。'];
+const locateWith = (pairs: string[][], query = locate, previousUserText?: string) => {
+  const rows = pairs.flatMap((pair, i) => pair.map((text, j) =>
+    message(i * 2 + j + 1, j ? 'assistant' : 'user', text)));
+  return selectEarlierConversationQuotes({
+    turns: groupConversationTurns(rows), query, previousUserText, userName: '玩家', characterName: '角色',
+  }).turns.map(t => t.firstMessageId);
+};
+assert.deepEqual(locateWith([priorLocation, newLocation]), [1, 3]);
+assert.deepEqual(locateWith([['东西收好了。', recorder + '放在书柜里。'],
+  ['我又换了个位置。', '后来挪到白色抽屉里了。']]), [1, 3]);
+const secondMove = ['我又换了个位置。', '现在放在绿色柜子里。'];
+assert.deepEqual(locateWith([priorLocation, newLocation, secondMove]), [1, 3, 5]);
+assert.deepEqual(locateWith([priorLocation, newLocation, secondMove, newLocation]), []);
+assert.deepEqual(locateWith([priorLocation, ['我把红色相机换了个位置，现在放在白色抽屉里。', '知道啦。']]), [1]);
+assert.deepEqual(locateWith([priorLocation, ['要不换个位置？', '现在放在白色抽屉里。']]), [1]);
+assert.deepEqual(locateWith([priorLocation, ['聊聊相机吧。', '好。'], newLocation]), [1]);
+assert.deepEqual(locateWith([priorLocation, newLocation], '那它收哪儿了？', previousSubject), [1, 3]);
+for (const prior of ['我说的是银灰色录音笔和相机。', '换个话题吧。', '她说的是银灰色录音笔。', '']) {
+  assert.deepEqual(locateWith([priorLocation], '那它收哪儿了？', prior), []);
+}
+assert.deepEqual(locateWith([priorLocation], '今天天气好吗？', previousSubject), []);
+assert.deepEqual(locateWith([priorLocation], '那件事后来怎么样了？', previousSubject), []);
+const deadline = ['青禾展览周四下午三点。', '收到。'];
+assert.deepEqual(locateWith([deadline, ['我又换了个时间。', '现在推迟到周六下午两点。']],
+  '青禾展览几点来着？'), [1, 3]);
+
+const eventAndFeeling = [
+  ['白鹭渡轮改点了。', '白鹭渡轮约在周四下午四点。'],
+  ['白鹭渡轮开走时，我觉得难过。', '你说因为没来得及告别。'],
+  ['今天的电影看得我很难过。', '是啊，看完我也有点难过。'],
+];
+assert.deepEqual(locateWith(eventAndFeeling, '白鹭渡轮几点来着？'), [1]);
+assert.ok(!locateWith(eventAndFeeling, '白鹭渡轮开走时，我为什么觉得难过？').includes(5),
+  'a similar feeling about a different event is not evidence');
+
+const probeScope = { ...scope, charId: 'clock-and-followup' };
+const turnRows = [...[priorLocation, newLocation], ...Array.from({ length: 11 }, () => ['你好', '你好。']),
+  [previousSubject, '嗯。'], ['那它收哪儿了？']]
+  .flatMap((pair, turn) => pair.map((content, j) => ({
+    ...message(3_010_000 + 2 * turn + j, j ? 'assistant' : 'user', content, { relationshipScope: probeScope }),
+    charId: probeScope.charId, timestamp: quoteAnchor - (turn < 2 ? 6 * 86400000 : 60000) + turn * 2 + j,
+  })));
+const initiating = turnRows[turnRows.length - 1];
+const late = { ...initiating, id: initiating.id + 1, timestamp: quoteAnchor - 30 * 86400000, content: '补录内容' };
+await seedMessagesDirect([...turnRows, late]);
+const withConcurrentWrite = await prepareChatConversationContinuity({
+  scope: probeScope, messages: [...turnRows, late], currentUserMessageId: initiating.id, earlierQuoteRecall: true,
+  promptText: '角色底板', messageLimit: 20, apiConfig, userName: '玩家', characterName: '角色',
+});
+assert.match(withConcurrentWrite.earlierQuoteMarkdown, /书柜里[\s\S]*更正后的位置：白色抽屉里/);
+assert.doesNotMatch(withConcurrentWrite.earlierQuoteMarkdown, /补录内容/);
+
+// A skipped same-scope user turn may own the next assistant reply. Do not
+// attach that reply to the preceding person or bridge a correction across it.
+const splitRows = [
+  message(1, 'user', recorder + '放在书柜里。'), message(2, 'assistant', '嗯。'),
+  message(4, 'assistant', '另一件东西放在白色抽屉里。'),
+  message(5, 'user', newLocation[0]), message(6, 'assistant', newLocation[1]),
+  ...turnsFixture(11).map(m => ({ ...m, id: m.id + 6 })),
+];
+const splitTurns = buildEarlierQuoteRecallTurns({ scope, messages: splitRows, dateGaps: new Map([[4, false]]) });
+const splitSelection = selectEarlierConversationQuotes({ turns: splitTurns, query: locate, userName: '玩家', characterName: '角色' });
+assert.deepEqual(splitSelection.turns.map(t => t.firstMessageId), [1]);
+assert.doesNotMatch(splitSelection.markdown, /白色抽屉/);
+
 const charBudgetScope: MessageRelationshipScope = {
   ...scope,
   progressBundleId: 'bundle-earlier-quote-char-budget',

@@ -93,6 +93,8 @@ export type BoundedMessageScanTruncation =
 
 export interface BoundedMessageScanResult {
     messages: Message[];
+    /** Newer segment's first id -> whether the older segment ended mid-turn. */
+    dateGaps: Map<number, boolean>;
     /** Raw cursor rows visited, including group rows and the day-boundary row. */
     scannedMessages: number;
     /** Text characters seen before the relationship-scope filter. */
@@ -1958,8 +1960,7 @@ export const DB = {
   },
 
   // Bounded newest-to-oldest live-message scan for Chat earlier-quote recall.
-  // The day, candidate-message, candidate-character, raw-visit and raw-character
-  // limits are hard stops: callers cannot turn this back into a getAll. An
+  // The date window filters rows; visit and character budgets bound the walk. An
   // optional accept() filter decides which rows enter the candidate budgets.
   // Rejected rows still consume the raw visit/character caps, so a noisy newest
   // prefix cannot walk forever, but it also cannot starve older relevant rows by
@@ -1967,6 +1968,7 @@ export const DB = {
   getBoundedRecentMessagesByCharId: async (input: {
     charId: string;
     since: number;
+    until?: number;
     maxMessages: number;
     maxChars: number;
     /** Hard cap on raw cursor rows visited. Defaults to maxMessages. */
@@ -1992,15 +1994,18 @@ export const DB = {
       let scannedChars = 0;
       let admittedMessages = 0;
       let admittedChars = 0;
+      let skippedDate = false;
+      const dateGaps = new Map<number, boolean>();
       let truncatedBy: BoundedMessageScanTruncation = 'none';
       const finish = () => {
         resolve({
           messages: collected.reverse(),
+          dateGaps,
           scannedMessages,
           scannedChars,
           admittedMessages,
           admittedChars,
-          truncatedBy,
+          truncatedBy: truncatedBy === 'none' && skippedDate ? 'day' : truncatedBy,
         });
       };
       const cursorReq = index.openCursor(IDBKeyRange.only(input.charId), 'prev');
@@ -2015,37 +2020,24 @@ export const DB = {
         const messageChars = message.type === 'text' && typeof message.content === 'string'
           ? message.content.length
           : 0;
-        if (message.timestamp < since) {
-          truncatedBy = 'day';
-          finish();
-          return;
-        }
-        if (message.groupId) {
-          // Group rows are outside the Chat relationship evidence but still
-          // consume the raw scan bounds so one character cannot walk forever.
-          if (scannedChars + messageChars > maxRawChars) {
-            truncatedBy = 'raw_char_budget';
-            finish();
-            return;
-          }
-          scannedChars += messageChars;
-          if (scannedMessages >= maxVisits) {
-            truncatedBy = 'visit_budget';
-            finish();
-            return;
-          }
-          cursor.continue();
-          return;
-        }
-        let admitted = true;
-        if (accept) {
+        // The charId index breaks ties by insertion id, not event time.
+        const inWindow = Number.isFinite(message.timestamp)
+          && message.timestamp >= since && message.timestamp <= (input.until ?? Infinity);
+        if (!inWindow) skippedDate = true;
+        let eligible = !message.groupId;
+        if (eligible && accept) {
           try {
-            admitted = accept(message);
+            eligible = accept(message);
           } catch (error) {
             reject(error);
             return;
           }
         }
+        if (eligible && !inWindow) {
+          const newer = collected[collected.length - 1];
+          dateGaps.set(newer?.id ?? Infinity, message.role !== 'user');
+        }
+        const admitted = eligible && inWindow;
         if (admitted && admittedChars + messageChars > maxChars) {
           // A candidate that would cross the cap is rejected whole, never clipped.
           truncatedBy = 'char_budget';

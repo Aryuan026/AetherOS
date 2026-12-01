@@ -55,10 +55,12 @@ two or three weeks only; missing/legacy values read as one week and runtime
 normalization clamps abnormal values to 1..3. The range travels with the
 Character record and whole-device backup.
 
-When on, one bounded reverse scan (newest message to oldest, existing IndexedDB
-reverse-cursor pattern) feeds the selector. The read stops at the earliest
-allowed time, the hard raw cursor-visit cap, the hard raw text-character cap, or
-the candidate budgets, whichever comes first. Candidate budgets are charged only
+When on, one bounded reverse scan in insertion order feeds the selector. Check
+each row's event time against the inclusive week window ending at the current
+user turn. An expired, future or undated row uses raw budget only. Out-of-order
+writes cannot end the walk early. The diagnostic `day` means the cursor was
+exhausted after skipping dates; a raw or candidate budget takes precedence.
+Candidate budgets are charged only
 for rows that pass the exact-scope/exclusion filter: the read rejects hidden,
 historical-import, proactive, Date/Call, `hideBeforeMessageId` and other-scope
 rows before they can consume the 900-message / 32,000-character candidate
@@ -128,6 +130,17 @@ covered by continuity or Hippocove; those remain a separate follow-up validation
 surface. Deep synonym-only paraphrases and category paraphrases may also
 honestly abstain. There is no document-frequency threshold, no topic/synonym
 dictionary, no private-topic list, and no domain blacklist.
+
+After a direct miss, a short pronoun question about one detail may reuse the
+subject explicitly selected in the preceding eligible user turn, within the
+same window and relationship. The selector reuses the in-memory candidates.
+A direct fact can travel with its immediately adjacent, same-slot corrections.
+Short acknowledgements leave the source intact. The complete turns share the
+normal delivery budget, including source labels and the literal corrected
+value. A chain that cannot fit is skipped as a unit. An unrelated subject,
+proposal or gap in scoped history cannot establish a correction. These
+adaptations draw on AsherieSystem #638/#644 and the time-order
+checks in Hermes `7d37db95`; the browser implementation is independent.
 
 The admitted candidate window is filtered to the exact relationship scope and
 still excludes hidden, historical-import, proactive, Date/Call and
