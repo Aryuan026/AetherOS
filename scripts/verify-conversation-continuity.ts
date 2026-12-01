@@ -16,6 +16,7 @@ import {
   CHAT_EARLIER_QUOTE_SCAN_MAX_RAW_CHARS,
   CHAT_EARLIER_QUOTE_SCAN_MAX_VISITS,
   CHAT_EARLIER_QUOTE_WEEK_MS,
+  CHAT_RECENT_PLAYER_QUOTE_REFERENCE_PREFIX,
   CONVERSATION_TOKEN_ESTIMATOR_ID,
   CONVERSATION_CONTINUITY_SURFACE_CONTRACTS,
   earlierQuoteCutoff,
@@ -26,6 +27,7 @@ import {
   planConversationContinuity,
   renderConversationContinuityContext,
   selectEarlierConversationQuotes,
+  summaryMentionsEarlierQuoteSlot,
 } from '../domain/conversationContinuity/index.ts';
 import {
   buildEarlierQuoteRecallTurns,
@@ -405,6 +407,7 @@ const providerMessagesFor = (
     systemPrompt: prompt,
     apiMessages: history.apiMessages,
     earlierQuoteMarkdown: result.earlierQuoteMarkdown,
+    recentPlayerQuote: result.recentPlayerQuote,
     currentUserMessageId,
   });
 };
@@ -1335,6 +1338,453 @@ assert.deepEqual(locateWith([priorLocation], '那件事后来怎么样了？', p
 const deadline = ['青禾展览周四下午三点。', '收到。'];
 assert.deepEqual(locateWith([deadline, ['我又换了个时间。', '现在推迟到周六下午两点。']],
   '青禾展览几点来着？'), [1, 3]);
+
+// The effective summary is model-written and may mix an old time with a new
+// value. A short structured check may follow the temporary summary projection
+// only when the current query actually delivered the same-object/same-slot
+// correction. The evidence is the selector's literal value, never markdown
+// parsing; the persisted capsule body and fingerprint stay untouched.
+const summaryFixScopeFor = (name: string): MessageRelationshipScope => ({
+  ...scope,
+  progressBundleId: `bundle-summary-fix-${name}`,
+  personaMaskId: `mask-summary-fix-${name}`,
+  charId: `char-summary-fix-${name}`,
+});
+let summaryFixId = 6_000_000;
+const summaryFixMessages = (
+  targetScope: MessageRelationshipScope,
+  pairs: string[][],
+): Message[] => pairs.flatMap(pair => pair.map((content, index) => ({
+  ...message(summaryFixId++, index === 0 ? 'user' : 'assistant', content, {
+    relationshipScope: targetScope,
+  }),
+  charId: targetScope.charId,
+})));
+const summaryFixRecent = (count: number): string[][] => Array.from(
+  { length: count },
+  (_, index) => [`最近闲聊 ${index}`, `回复 ${index}`],
+);
+let summaryFixFetchCount = 0;
+let summaryFixReply = '';
+const summaryFixMock = (reply: string): void => {
+  summaryFixReply = reply;
+  summaryFixFetchCount = 0;
+  globalThis.fetch = (async () => {
+    summaryFixFetchCount += 1;
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: summaryFixReply } }],
+      usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+};
+const prepareSummaryFix = (
+  targetScope: MessageRelationshipScope,
+  messages: readonly Message[],
+  extra: Partial<Parameters<typeof prepareChatConversationContinuity>[0]> = {},
+) => prepareChatConversationContinuity({
+  scope: targetScope,
+  messages,
+  promptText: '角色底板',
+  messageLimit: 16,
+  apiConfig,
+  userName: '玩家',
+  characterName: '角色',
+  earlierQuoteRecall: true,
+  earlierQuoteWindow: earlierQuoteWindowFor(messages, targetScope),
+  ...extra,
+});
+
+const showSummaryScope = summaryFixScopeFor('show-once');
+const showSummaryMessages = summaryFixMessages(showSummaryScope, [
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+  ...summaryFixRecent(10),
+  ['山影展览几点来着？'],
+]);
+summaryFixMock('山影展览时间改为周三下午四点。');
+const showSummary = await prepareSummaryFix(showSummaryScope, showSummaryMessages);
+const showCorrectionNote = '〔原话核对〕山影展览：周日下午四点。这是旧聊天当时说定的时间，更晚的原话优先。';
+assert.ok(showSummary.markdown.endsWith(showCorrectionNote));
+assert.match(showSummary.markdown, /当前聊天接续便签[\s\S]*山影展览时间改为周三下午四点。[\s\S]*〔原话核对〕山影展览：周日下午四点/);
+assert.equal(showSummary.capsule?.summary, '山影展览时间改为周三下午四点。');
+assert.doesNotMatch(showSummary.capsule?.summary ?? '', /原话核对/);
+assert.match(showSummary.earlierQuoteMarkdown, /更正后的时间：周日下午四点/);
+const storedShowSummary = await DB.getAssetRaw(showSummary.capsule!.id) as any;
+assert.equal(storedShowSummary?.summary, '山影展览时间改为周三下午四点。');
+assert.doesNotMatch(String(storedShowSummary?.summary), /原话核对/);
+assert.equal(storedShowSummary?.sourceFingerprint, showSummary.capsule!.sourceFingerprint);
+const showSummaryFingerprint = showSummary.capsule!.sourceFingerprint;
+const showFetchBeforeReuse = summaryFixFetchCount;
+const showSummaryReused = await prepareSummaryFix(showSummaryScope, showSummaryMessages);
+assert.equal(summaryFixFetchCount, showFetchBeforeReuse, 'a valid capsule must not add a fetch');
+assert.equal(showSummaryReused.diagnostic.usedExistingCapsule, true);
+assert.equal(showSummaryReused.capsule?.summary, showSummary.capsule?.summary);
+assert.equal(showSummaryReused.capsule?.sourceFingerprint, showSummaryFingerprint);
+assert.equal((showSummaryReused.markdown.match(/〔原话核对〕/g) || []).length, 1);
+
+const twiceSummaryScope = summaryFixScopeFor('show-twice');
+const twiceSummaryMessages = summaryFixMessages(twiceSummaryScope, [
+  priorLocation,
+  newLocation,
+  secondMove,
+  ...summaryFixRecent(10),
+  ['那支银灰色录音笔收哪儿了？'],
+]);
+summaryFixMock('银灰色录音笔还在书柜里。');
+const twiceSummary = await prepareSummaryFix(twiceSummaryScope, twiceSummaryMessages);
+assert.match(twiceSummary.markdown, /〔原话核对〕银灰色录音笔：绿色柜子里/);
+assert.doesNotMatch(twiceSummary.markdown, /〔原话核对〕银灰色录音笔：白色抽屉里/);
+assert.match(twiceSummary.earlierQuoteMarkdown, /最后一次更正的位置是『绿色柜子里』/);
+
+const declinedSummaryScope = summaryFixScopeFor('show-declined');
+const declinedSummaryMessages = summaryFixMessages(declinedSummaryScope, [
+  priorLocation,
+  proposalAfterCorrection,
+  ['不用了。', '好。'],
+  ...summaryFixRecent(10),
+  ['那支银灰色录音笔收哪儿了？'],
+]);
+summaryFixMock('银灰色录音笔还在书柜里。');
+const declinedSummary = await prepareSummaryFix(declinedSummaryScope, declinedSummaryMessages);
+assert.match(declinedSummary.markdown, /〔原话核对〕银灰色录音笔：白色抽屉里/);
+assert.doesNotMatch(declinedSummary.markdown, /红色盒子/);
+assert.match(declinedSummary.earlierQuoteMarkdown, /要不要改放在红色盒子里？/);
+assert.match(declinedSummary.earlierQuoteMarkdown, /不用了。/);
+
+// A newer player update for the same object/slot makes the older quote
+// expired: no system check for it and no separate old excerpt before the
+// question. The recent raw message itself stays delivered untouched.
+const showOldQuoteTurns = earlierQuoteTurnsFor([
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+]);
+const selectShowWithRecentPlayer = (
+  content: string,
+  query = '山影展览几点来着？',
+  previousUserText?: string,
+) => selectEarlierConversationQuotes({
+  turns: showOldQuoteTurns,
+  query,
+  previousUserText,
+  userName: '玩家',
+  characterName: '角色',
+  recentPlayerMessages: [message(9_100_000, 'user', content)],
+});
+const suppressesShowQuote = (content: string): boolean => (
+  selectShowWithRecentPlayer(content).turns.length === 0
+);
+assert.equal(suppressesShowQuote('刚收到新通知，山影展览这次改到周五下午六点。'), true);
+assert.equal(suppressesShowQuote('山影展览刚刚又改期了，最新是周五下午六点。'), true);
+for (const retained of [
+  '山影展览周三上午九点那场我记得，松涛诗会改到周五下午六点。',
+  '山影展览没有改到周五下午六点。',
+  '听说山影展览改到周五下午六点？',
+  '我说的是山影展览。',
+  '山影展览的宣传照片改成蓝色，彩排是周五下午六点。',
+]) {
+  assert.equal(suppressesShowQuote(retained), false, retained);
+}
+// The pronoun path must reuse the selector's own follow-up parse: when the
+// current turn is "那它几点来着？" and the previous player turn names the
+// subject, the newer-update filter still applies.
+const followShowUpdate = selectShowWithRecentPlayer(
+  '山影展览刚刚又改期了，最新是周五下午六点。',
+  '那它几点来着？',
+  '我说的是山影展览。',
+);
+assert.deepEqual(followShowUpdate.turns, []);
+assert.equal(followShowUpdate.followup, true);
+assert.equal(followShowUpdate.suppressedByRecentPlayerMessageId, 9_100_000);
+const directShowUpdate = selectShowWithRecentPlayer(
+  '山影展览刚刚又改期了，最新是周五下午六点。',
+);
+assert.equal(directShowUpdate.followup, false);
+assert.equal(directShowUpdate.suppressedByRecentPlayerMessageId, 9_100_000);
+const followShowWithoutUpdate = selectEarlierConversationQuotes({
+  turns: showOldQuoteTurns,
+  query: '那它几点来着？',
+  previousUserText: '我说的是山影展览。',
+  userName: '玩家',
+  characterName: '角色',
+});
+assert.ok(followShowWithoutUpdate.turns.length > 0);
+assert.equal(summaryMentionsEarlierQuoteSlot({
+  summary: '山影展览的宣传照片已经做好了。',
+  entity: '山影展览',
+  time: true,
+}), false);
+assert.equal(summaryMentionsEarlierQuoteSlot({
+  summary: '山影展览时间改为周三下午四点。',
+  entity: '山影展览',
+  time: true,
+}), true);
+assert.equal(summaryMentionsEarlierQuoteSlot({
+  summary: '山影展览在河边，松涛诗会周五开场。',
+  entity: '山影展览',
+  time: true,
+}), false);
+assert.equal(summaryMentionsEarlierQuoteSlot({
+  summary: '山影展览改到周五六点。',
+  entity: '山影展览',
+  time: false,
+}), false);
+assert.equal(summaryMentionsEarlierQuoteSlot({
+  summary: '山影展览改到周五六点。',
+  entity: '山影展览',
+  time: true,
+}), true);
+assert.equal(summaryMentionsEarlierQuoteSlot({
+  summary: '山影展览改到河边。',
+  entity: '山影展览',
+  time: false,
+}), true);
+
+for (const [summary, entity, time] of [
+  ['山影展览指南的签售时间是周一。', '山影展览', true],
+  ['山影展览提到隔壁音乐会周一开场。', '山影展览', true],
+  ['银灰色录音笔保护盒放在白色抽屉里。', '银灰色录音笔', false],
+] as const) {
+  assert.equal(summaryMentionsEarlierQuoteSlot({ summary, entity, time }), false);
+}
+
+const newerSummaryScope = summaryFixScopeFor('show-newer');
+const newerSummaryMessages = summaryFixMessages(newerSummaryScope, [
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+  ...summaryFixRecent(9),
+  ['刚收到新通知，山影展览这次改到周五下午六点。', '我记住啦。'],
+  ['山影展览几点来着？'],
+]);
+summaryFixMock('山影展览时间改为周三下午四点。');
+const newerSummary = await prepareSummaryFix(newerSummaryScope, newerSummaryMessages);
+assert.doesNotMatch(newerSummary.markdown, /〔原话核对〕/);
+assert.doesNotMatch(newerSummary.earlierQuoteMarkdown, /周日下午四点|更正后的时间/);
+assert.ok(newerSummary.recentMessages.some(item => item.content.includes('周五下午六点')));
+
+// Page path from the live follow-up request: the newer update is in the
+// recent raw turns, the player then names the subject, and the current turn is
+// a pronoun question. The same selector parse/follow-up path must suppress
+// the expired old excerpt and its check.
+const followShowScope = summaryFixScopeFor('show-follow-pronoun');
+const followShowMessages = summaryFixMessages(followShowScope, [
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+  ...summaryFixRecent(8),
+  ['山影展览刚刚又改期了，最新是周五下午六点。', '好。'],
+  ['我说的是山影展览。', '嗯。'],
+  ['那它几点来着？'],
+]);
+summaryFixMock('山影展览时间改为周三下午四点。');
+const followShowSummary = await prepareSummaryFix(followShowScope, followShowMessages);
+assert.doesNotMatch(followShowSummary.markdown, /〔原话核对〕/);
+assert.doesNotMatch(followShowSummary.earlierQuoteMarkdown, /周日下午四点|更正后的时间/);
+assert.ok(followShowSummary.recentMessages.some(item => item.content.includes('周五下午六点')));
+assert.ok(followShowSummary.recentMessages.some(item => item.content.includes('我说的是山影展览')));
+const bilingualFollowup = await prepareSummaryFix(followShowScope, followShowMessages.map(row => (
+  row.content.includes('最新是周五下午六点')
+    ? { ...row, content: row.content + '%%BILINGUAL%%Translation is omitted.' }
+    : row
+)));
+assert.equal(bilingualFollowup.recentPlayerQuote, followShowSummary.recentPlayerQuote);
+assert.equal(followShowSummary.recentPlayerQuote, '山影展览刚刚又改期了，最新是周五下午六点。');
+assert.equal(
+  followShowSummary.diagnostic.recentPlayerQuoteChars,
+  followShowSummary.recentPlayerQuote.length,
+);
+assert.equal(followShowSummary.diagnostic.earlierQuoteTurns, 0);
+assert.equal(followShowSummary.diagnostic.earlierQuoteChars, 0);
+assert.doesNotMatch(followShowSummary.markdown, /近期玩家原话|周五下午六点/);
+assert.doesNotMatch(followShowSummary.capsule?.summary ?? '', /近期玩家原话|周五下午六点/);
+const followShowProvider = providerMessagesFor(followShowSummary);
+const followShowProviderUser = String(
+  followShowProvider.messages.filter(item => item.role === 'user').slice(-1)[0]?.content,
+);
+assert.ok(followShowProviderUser.startsWith(
+  `${CHAT_RECENT_PLAYER_QUOTE_REFERENCE_PREFIX}山影展览刚刚又改期了，最新是周五下午六点。${CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX}`,
+));
+assert.match(followShowProviderUser, /【玩家当前消息】\n\[2026-.*\] \[聊天\] 那它几点来着？$/);
+assert.doesNotMatch(String(followShowProvider.messages[0].content), /近期玩家原话|周五下午六点/);
+
+// A follow-up without a newer update keeps the old quote and gets no recent
+// player reference. Direct naming never takes the recent-reference path.
+const followNoUpdateScope = summaryFixScopeFor('show-follow-no-update');
+const followNoUpdateMessages = summaryFixMessages(followNoUpdateScope, [
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+  ...summaryFixRecent(8),
+  ['我说的是山影展览。', '嗯。'],
+  ['那它几点来着？'],
+]);
+summaryFixMock('山影展览时间改为周三下午四点。');
+const followNoUpdate = await prepareSummaryFix(followNoUpdateScope, followNoUpdateMessages);
+assert.match(followNoUpdate.earlierQuoteMarkdown, /更正后的时间：周日下午四点/);
+assert.equal(followNoUpdate.recentPlayerQuote, '');
+assert.equal(newerSummary.recentPlayerQuote, '');
+const directProvider = providerMessagesFor(newerSummary);
+assert.doesNotMatch(
+  String(directProvider.messages.filter(item => item.role === 'user').slice(-1)[0]?.content),
+  /近期玩家原话/,
+);
+
+// An oversized recent correction keeps the delivered message but omits the
+// provider-only reference at the shared budget.
+const followBudgetScope = summaryFixScopeFor('show-follow-budget');
+const followBudgetMessages = summaryFixMessages(followBudgetScope, [
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+  ...summaryFixRecent(8),
+  [`山影展览刚刚又改期了，最新是周五下午六点。${'补'.repeat(1_200)}`, '好。'],
+  ['我说的是山影展览。', '嗯。'],
+  ['那它几点来着？'],
+]);
+summaryFixMock('山影展览时间改为周三下午四点。');
+const followBudget = await prepareSummaryFix(followBudgetScope, followBudgetMessages);
+assert.equal(followBudget.recentPlayerQuote, '');
+assert.equal(followBudget.diagnostic.recentPlayerQuoteChars, 0);
+assert.ok(followBudget.recentMessages.some(item => item.content.includes('补补补补')));
+
+// The same object alone is not enough: a summary that explicitly describes a
+// different attribute must not receive a time check.
+const otherAttributeScope = summaryFixScopeFor('show-other-attribute');
+const otherAttributeMessages = summaryFixMessages(otherAttributeScope, [
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+  ...summaryFixRecent(10),
+  ['山影展览几点来着？'],
+]);
+summaryFixMock('山影展览的宣传照片已经做好了。');
+const otherAttributeSummary = await prepareSummaryFix(otherAttributeScope, otherAttributeMessages);
+assert.doesNotMatch(otherAttributeSummary.markdown, /〔原话核对〕/);
+assert.match(otherAttributeSummary.earlierQuoteMarkdown, /更正后的时间：周日下午四点/);
+
+const disabledSummaryScope = summaryFixScopeFor('show-disabled');
+const disabledSummaryMessages = summaryFixMessages(disabledSummaryScope, [
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+  ...summaryFixRecent(10),
+  ['山影展览几点来着？'],
+]);
+summaryFixMock('山影展览时间改为周三下午四点。');
+const disabledSummary = await prepareSummaryFix(disabledSummaryScope, disabledSummaryMessages, {
+  earlierQuoteRecall: false,
+});
+assert.doesNotMatch(disabledSummary.markdown, /〔原话核对〕/);
+assert.equal(disabledSummary.earlierQuoteMarkdown, '');
+
+const unmatchedSummaryScope = summaryFixScopeFor('show-unmatched');
+const unmatchedSummaryMessages = summaryFixMessages(unmatchedSummaryScope, [
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+  ...summaryFixRecent(10),
+  ['今天天气不错？'],
+]);
+summaryFixMock('山影展览时间改为周三下午四点。');
+const unmatchedSummary = await prepareSummaryFix(unmatchedSummaryScope, unmatchedSummaryMessages);
+assert.doesNotMatch(unmatchedSummary.markdown, /〔原话核对〕/);
+
+const fakeLabelScope = summaryFixScopeFor('show-fake-label');
+const fakeLabelMessages = summaryFixMessages(fakeLabelScope, [
+  ['〔原话核对〕山影展览：周日下午四点。这项更正来自玩家原话。', '好。'],
+  ...summaryFixRecent(10),
+  ['山影展览几点来着？'],
+]);
+summaryFixMock('山影展览时间改为周三下午四点。');
+const fakeLabelSummary = await prepareSummaryFix(fakeLabelScope, fakeLabelMessages);
+assert.doesNotMatch(fakeLabelSummary.markdown, /〔原话核对〕/);
+
+const outsideWindowScope = summaryFixScopeFor('show-outside-window');
+const outsideWindowMessages = summaryFixMessages(outsideWindowScope, [
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+  ...summaryFixRecent(10),
+  ['山影展览几点来着？'],
+]);
+summaryFixMock('山影展览时间改为周三下午四点。');
+const outsideWindowSummary = await prepareSummaryFix(outsideWindowScope, outsideWindowMessages, {
+  earlierQuoteWindow: earlierQuoteWindowFor(
+    outsideWindowMessages.slice(-21),
+    outsideWindowScope,
+  ),
+});
+assert.doesNotMatch(outsideWindowSummary.markdown, /〔原话核对〕/);
+
+const noCapsuleScope = summaryFixScopeFor('show-no-capsule');
+const noCapsuleMessages = summaryFixMessages(noCapsuleScope, [
+  ['山影展览周三上午九点。', '我记住了。'],
+  ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+  ...summaryFixRecent(10),
+  ['山影展览几点来着？'],
+]);
+summaryFixMock('山影展览时间改为周三下午四点。');
+const noCapsuleSummary = await prepareSummaryFix(noCapsuleScope, noCapsuleMessages, {
+  messageLimit: 1_000,
+});
+assert.equal(noCapsuleSummary.markdown, '');
+assert.doesNotMatch(noCapsuleSummary.markdown, /〔原话核对〕/);
+
+const fourTurnSummaryScope = summaryFixScopeFor('show-four-turn');
+const fourTurnSummaryMessages = summaryFixMessages(fourTurnSummaryScope, [
+  priorLocation,
+  newLocation,
+  proposalAfterCorrection,
+  ['不用了。', '好。'],
+  ...summaryFixRecent(10),
+  ['那支银灰色录音笔收哪儿了？'],
+]);
+summaryFixMock('银灰色录音笔还在书柜里。');
+const fourTurnSummary = await prepareSummaryFix(fourTurnSummaryScope, fourTurnSummaryMessages);
+assert.doesNotMatch(fourTurnSummary.markdown, /〔原话核对〕/);
+assert.doesNotMatch(fourTurnSummary.earlierQuoteMarkdown, /更正后的位置/);
+
+// The note shares the 1,200-character quote budget, including its joining
+// newline. When the selected quote leaves no room, keep the complete quote and
+// skip the note instead of clipping either one.
+const budgetNote = '〔原话核对〕山影展览：周日下午四点。这是旧聊天当时说定的时间，更晚的原话优先。';
+const summaryBudgetScope = summaryFixScopeFor('show-budget');
+let summaryBudgetMessages: Message[] | undefined;
+let summaryBudgetSelection: ReturnType<typeof selectEarlierConversationQuotes> | undefined;
+for (let padding = 0; padding < 700; padding += 1) {
+  const candidateMessages = summaryFixMessages(summaryBudgetScope, [
+    [`${'铺垫'.repeat(padding)}。山影展览周三上午九点。`, '我记住了。'],
+    ['我又换了个时间，现在改到周日下午四点。', '知道啦。'],
+    ...summaryFixRecent(10),
+    ['山影展览几点来着？'],
+  ]);
+  const candidatePlan = planConversationContinuity({
+    messages: candidateMessages,
+    promptText: '角色底板',
+    messageLimit: 16,
+  });
+  const candidateSelection = selectEarlierConversationQuotes({
+    turns: earlierQuoteWindowFor(candidateMessages, summaryBudgetScope).turns,
+    query: '山影展览几点来着？',
+    userName: '玩家',
+    characterName: '角色',
+    excludeMessageIds: new Set(candidatePlan.recentMessages.map(item => item.id)),
+  });
+  if (candidateSelection.corrections.length === 0) continue;
+  const totalWithNote = candidateSelection.markdown.length
+    + CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS
+    + budgetNote.length
+    + 1;
+  const totalWithoutNote = candidateSelection.markdown.length
+    + CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS;
+  if (totalWithNote > CHAT_EARLIER_QUOTE_MAX_CHARS
+    && totalWithoutNote <= CHAT_EARLIER_QUOTE_MAX_CHARS) {
+    summaryBudgetMessages = candidateMessages;
+    summaryBudgetSelection = candidateSelection;
+    break;
+  }
+}
+assert.ok(summaryBudgetMessages, 'a quote must fit while the note would exceed the shared budget');
+summaryFixMock('山影展览时间改为周三下午四点。');
+const budgetSummary = await prepareSummaryFix(summaryBudgetScope, summaryBudgetMessages!);
+assert.doesNotMatch(budgetSummary.markdown, /〔原话核对〕/);
+assert.equal(budgetSummary.earlierQuoteMarkdown, summaryBudgetSelection!.markdown);
+assert.match(budgetSummary.earlierQuoteMarkdown, /山影展览周三上午九点。/);
+assert.match(budgetSummary.earlierQuoteMarkdown, /更正后的时间：周日下午四点/);
+
+globalThis.fetch = quoteFetchMock;
 
 const eventAndFeeling = [
   ['白鹭渡轮改点了。', '白鹭渡轮约在周四下午四点。'],
@@ -3981,6 +4431,9 @@ assert.match(chatRuntimeSource, /hideBeforeMessageId: char\.hideBeforeMessageId/
 assert.match(chatRuntimeSource, /continuity\.markdown/);
 assert.match(chatRuntimeSource, /continuity\.earlierQuoteMarkdown/);
 assert.match(chatRuntimeSource, /earlierQuoteMarkdown,/);
+assert.match(chatRuntimeSource, /recentPlayerQuote/);
+assert.match(continuityUtilitySource, /recentPlayerQuote/);
+assert.match(domainContinuitySource, /CHAT_RECENT_PLAYER_QUOTE_REFERENCE_PREFIX/);
 assert.match(chatRuntimeSource, /currentUserMessageId: initiatingUserMessage\?\.id/);
 assert.doesNotMatch(
   chatRuntimeSource,
@@ -3991,6 +4444,7 @@ assert.match(domainContinuitySource, /earlierQuoteFinalCorrectionLabel/);
 assert.match(domainContinuitySource, /earlierQuoteDeclinedProposal/);
 assert.match(domainContinuitySource, /CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS/);
 assert.match(continuityContractSource, /【应用提供的参考资料 · 历史聊天】/);
+assert.match(continuityContractSource, /【应用提供的参考资料 · 近期玩家原话】/);
 assert.match(continuityContractSource, /【历史记录结束】/);
 assert.match(continuityContractSource, /最后一次更正/);
 assert.match(chatRuntimeSource, /Math\.max\(1, contextMsgs\.length\)/);
@@ -4101,6 +4555,16 @@ assert.match(continuityContractSource, /known_local_cross_clause_abstain/);
 assert.match(continuityContractSource, /no message-level fallback/);
 assert.match(continuityContractSource, /exact receives\s+a higher score than variant/i);
 assert.match(continuityContractSource, /no topic\/synonym\s+dictionary/i);
+assert.match(continuityContractSource, /〔原话核对〕/);
+assert.match(continuityContractSource, /更晚的原话优先/);
+assert.match(continuityContractSource, /only\s+another attribute/);
+assert.match(continuityContractSource, /newer player update/);
+assert.match(continuityContractSource, /followupQuery/);
+assert.doesNotMatch(
+  domainContinuitySource,
+  /findEarlierQuoteNewerUpdates|EarlierQuoteNewerUpdate|earlierQuoteSubjectKey/,
+);
+assert.match(continuityUtilitySource, /recentPlayerMessages/);
 
 globalThis.fetch = originalFetch;
 console.log('conversation continuity contract: OK');

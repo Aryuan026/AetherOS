@@ -1,5 +1,11 @@
 # AetherOS Progress
 
+## 2026-12-01 Chat recall after a correction
+
+A misdated exhibition in an automatically generated continuity summary reproduced a player-visible wrong answer. The optional earlier-quote path now checks the summary against a delivered correction about the same subject and detail. If the player changes that detail again in recent chat, a short follow-up about the named subject can cite the newer original message alongside the question.
+
+With the captured summary and the same eight Qwen2.5 3B seeds, the correct day and time appeared in five baseline replies and eight replies with the check. On a second fixture with another rescheduling, all three tested seeds gave the newer day and time when the short follow-up included the recent source. These are fixture-level results. No player data was used.
+
 ## 2026-11-17 Earlier Chat Quote Noise-Starvation Repair
 
 - done:

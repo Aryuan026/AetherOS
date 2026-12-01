@@ -582,6 +582,7 @@ export const useChatAI = ({
             ));
             let deliveredLiveMessages = providedLiveMessages.slice(-limit);
             let earlierQuoteMarkdown = '';
+            let recentPlayerQuote = '';
             if (selectorRelationshipScope && char.id) {
                 try {
                     const fullHistory = await readScopedAllMessages();
@@ -600,6 +601,7 @@ export const useChatAI = ({
                     });
                     deliveredLiveMessages = continuity.recentMessages;
                     earlierQuoteMarkdown = continuity.earlierQuoteMarkdown;
+                    recentPlayerQuote = continuity.recentPlayerQuote;
                     if (continuity.markdown) {
                         systemPrompt += `\n\n${continuity.markdown}\n`;
                     }
@@ -618,7 +620,8 @@ export const useChatAI = ({
                         + ` earlier_quote_admitted_chars=${continuity.diagnostic.earlierQuoteAdmittedChars}`
                         + ` earlier_quote_truncated_by=${continuity.diagnostic.earlierQuoteTruncatedBy}`
                         + ` earlier_quote_turns=${continuity.diagnostic.earlierQuoteTurns}`
-                        + ` earlier_quote_chars=${continuity.diagnostic.earlierQuoteChars}`,
+                        + ` earlier_quote_chars=${continuity.diagnostic.earlierQuoteChars}`
+                        + ` recent_player_quote_chars=${continuity.diagnostic.recentPlayerQuoteChars}`,
                     );
                 } catch (e) {
                     console.error('Failed to prepare Chat continuity, using the current bounded tail:', e);
@@ -643,6 +646,7 @@ export const useChatAI = ({
                 apiMessages,
                 bilingualActive: Boolean(bilingualActive),
                 earlierQuoteMarkdown,
+                recentPlayerQuote,
                 currentUserMessageId: initiatingUserMessage?.id,
             });
 

@@ -5,13 +5,15 @@ import { DB } from './db';
 import { formatLifeSimResetCardForContext } from './lifeSimChatCard';
 import { buildRealitySyncContext } from './realitySync';
 import { loadCompanionWakeupSettings, resolveCompanionWakeupMode } from './companionWakeups';
-import { filterCurrentStateMessages, isHistoricalContextMessage } from './messageContext';
+import { filterCurrentStateMessages, isHistoricalContextMessage, originalChatProviderText } from './messageContext';
 import { buildChatReplyModePrompt, DEFAULT_CHAT_REPLY_MODE } from './chatReplyMode';
 import {
     CHAT_EARLIER_QUOTE_MAX_CHARS,
     CHAT_EARLIER_QUOTE_REFERENCE_PREFIX,
     CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX,
     CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS,
+    CHAT_RECENT_PLAYER_QUOTE_REFERENCE_PREFIX,
+    CHAT_RECENT_PLAYER_QUOTE_REFERENCE_WRAPPER_CHARS,
 } from '../domain/conversationContinuity/contract';
 
 interface ProviderApiMessage {
@@ -91,6 +93,8 @@ export const ChatPrompts = {
          * edits Chat messages or pretends to be player speech.
          */
         earlierQuoteMarkdown?: string;
+        /** Verbatim recent player correction for the short-pronoun case. */
+        recentPlayerQuote?: string;
         currentUserMessageId?: number;
     }) => {
         const stripProjectionId = (message: ProviderApiMessage): { role: string; content: unknown } => {
@@ -103,25 +107,20 @@ export const ChatPrompts = {
         };
         const cleanedApiMessages = input.apiMessages.map((message) => {
             if (typeof message.content !== 'string') return stripProjectionId(message);
-            let content = message.content;
-            if (content.toLowerCase().includes('%%bilingual%%')) {
-                const index = content.toLowerCase().indexOf('%%bilingual%%');
-                content = content.substring(0, index).trim();
-            }
-            if (content.includes('<翻译>')) {
-                content = content.replace(
-                    /<翻译>\s*<原文>([\s\S]*?)<\/原文>\s*<译文>[\s\S]*?<\/译文>\s*<\/翻译>/g,
-                    '$1',
-                ).trim();
-            }
+            const content = originalChatProviderText(message.content);
             return { ...stripProjectionId(message), content };
         });
         const excerpt = input.earlierQuoteMarkdown?.trim() ?? '';
         const earlierQuote = excerpt.length + CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS <= CHAT_EARLIER_QUOTE_MAX_CHARS
             ? excerpt : '';
+        const recentExcerpt = input.recentPlayerQuote?.trim() ?? '';
+        const recentReference = recentExcerpt.length > 0
+            && recentExcerpt.length + CHAT_RECENT_PLAYER_QUOTE_REFERENCE_WRAPPER_CHARS <= CHAT_EARLIER_QUOTE_MAX_CHARS
+            ? `${CHAT_RECENT_PLAYER_QUOTE_REFERENCE_PREFIX}${recentExcerpt}${CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX}`
+            : '';
         const reference = earlierQuote
             ? `${CHAT_EARLIER_QUOTE_REFERENCE_PREFIX}${earlierQuote}${CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX}`
-            : '';
+            : recentReference;
         // Fail closed: only the last provider turn may receive the reference,
         // and only when it is the captured current message and plain text.
         const lastIndex = input.apiMessages.length - 1;
