@@ -1003,6 +1003,7 @@ export const summaryMentionsEarlierQuoteSlot = (input: {
   summary: string;
   entity: string;
   time: boolean;
+  differentFrom?: string;
 }): boolean => {
   const entity = input.entity.toLowerCase();
   if (!entity) return false;
@@ -1012,10 +1013,13 @@ export const summaryMentionsEarlierQuoteSlot = (input: {
       if (/[\p{L}\p{N}]$/u.test(before) && !/(?:把|将|说|提到|确认|提醒)$/.test(before)) continue;
       const tail = clause.slice(at + entity.length).trimStart();
       if (input.time) {
-        if (STARTS_WITH_TIME.test(tail.replace(SUMMARY_TIME_PREDICATE, ''))) return true;
+        const stated = tail.replace(SUMMARY_TIME_PREDICATE, '').trim();
+        if (STARTS_WITH_TIME.test(stated) && stated !== input.differentFrom) return true;
       } else {
         const relation = SUMMARY_LOCATION_PREDICATE.exec(tail);
-        if (relation && earlierQuoteUpdateValue(tail.slice(relation[0].length), false)) return true;
+        if (!relation) continue;
+        const stated = tail.slice(relation[0].length).trim();
+        if (earlierQuoteUpdateValue(stated, false) && stated !== input.differentFrom) return true;
       }
     }
     return false;

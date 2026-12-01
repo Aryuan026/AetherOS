@@ -1550,6 +1550,17 @@ for (const [summary, entity, time] of [
 
 assert.ok(summaryMentionsEarlierQuoteSlot({ summary: '玩家确认星桥展览周三下午四点开场。', entity: '星桥展览', time: true }));
 
+// An already accurate summary stays as it was. A second conflicting claim
+// about the same subject still needs the player's original as a check.
+const compassCheck = { entity: '铜壳指南针', time: false, differentFrom: '窄木匣里' };
+assert.equal(summaryMentionsEarlierQuoteSlot({ ...compassCheck, summary: '铜壳指南针放在窄木匣里。' }), false);
+assert.equal(summaryMentionsEarlierQuoteSlot({
+  ...compassCheck, summary: '铜壳指南针放在窄木匣里。铜壳指南针还在皮箱里。',
+}), true);
+assert.equal(summaryMentionsEarlierQuoteSlot({
+  entity: '山影展览', time: true, differentFrom: '周日下午四点', summary: '山影展览时间改为周日下午四点。',
+}), false);
+
 const newerSummaryScope = summaryFixScopeFor('show-newer');
 const newerSummaryMessages = summaryFixMessages(newerSummaryScope, [
   ['山影展览周三上午九点。', '我记住了。'],

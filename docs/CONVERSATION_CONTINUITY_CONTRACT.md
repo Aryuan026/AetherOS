@@ -170,6 +170,8 @@ quoted message is never interpreted as a label.
 
 ### Summary Correction Check
 
+If the summary already states the exact delivered value for the same subject and detail, it needs no extra check. A conflicting statement about that subject still triggers the check.
+
 When this turn has a continuity capsule and the selected earlier quote actually
 delivered a final same-object/same-slot correction, Chat may append one short
 check to the temporary rendered capsule projection:
