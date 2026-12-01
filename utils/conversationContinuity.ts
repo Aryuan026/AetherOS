@@ -92,6 +92,7 @@ const summaryCorrectionNote = (
       summary,
       entity: item.entity,
       time: item.time,
+      differentFrom: item.value,
     })
   ));
   if (!correction) return '';
