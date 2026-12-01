@@ -5,6 +5,16 @@ import type {
     UserProfile,
 } from '../types.ts';
 
+/** The same original-language text is used for Chat history and its excerpts. */
+export const originalChatProviderText = (raw: string): string => {
+    const separator = raw.toLowerCase().indexOf('%%bilingual%%');
+    const content = separator >= 0 ? raw.slice(0, separator).trim() : raw;
+    return content.includes('<翻译>') ? content.replace(
+        /<翻译>\s*<原文>([\s\S]*?)<\/原文>\s*<译文>[\s\S]*?<\/译文>\s*<\/翻译>/g,
+        '$1',
+    ).trim() : content;
+};
+
 const nonEmptyString = (value: unknown): value is string => (
     typeof value === 'string' && value.trim().length > 0
 );

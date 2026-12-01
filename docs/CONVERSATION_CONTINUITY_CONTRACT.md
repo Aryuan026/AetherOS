@@ -168,6 +168,51 @@ correction check, not parsed from quoted text:
 correction labels stay in their existing position; label-like text inside a
 quoted message is never interpreted as a label.
 
+### Summary Correction Check
+
+When this turn has a continuity capsule and the selected earlier quote actually
+delivered a final same-object/same-slot correction, Chat may append one short
+check to the temporary rendered capsule projection:
+
+`〔原话核对〕{实体}：{值}。这是旧聊天当时说定的{时间|位置}，更晚的原话优先。`
+
+The entity and value come only from the selector's structured final-correction
+receipt, never from parsing the capsule markdown or quoted labels. The check is
+appended to the rendered projection only; the saved capsule body, source
+fingerprint and source messages stay unchanged, and no other summary content is
+edited. It is emitted only when a small clause of the summary itself names the
+same entity and the corrected slot; a summary that names the entity but only
+another attribute gets no check. Disabled recall, no capsule, no hit, an
+over-window read, an incomplete or four-turn group, and fake source labels in
+message text all produce no check. The note, the selected quote and the
+provider-only wrapper share the 1,200-character budget, including the newline
+that joins the note; when it does not fit, the complete quote is kept and the
+note is omitted.
+
+A newer player update in the recent raw turns expires an older quote for that
+ask when one local fact binds the exact subject, a positive change predicate and
+a literal same-slot answer (the adjacent comma clause may supply only the
+answer). Chat passes those recent player messages to the same selector after
+exact-scope/`hideBeforeMessageId` filtering and after excluding the triggering
+message. The selector filters the asks it actually parsed, so a direct question
+and the existing pronoun `followupQuery` path share one parse. Negations,
+another subject's update, plain references, questions and unaccepted
+suggestions do not expire anything. When expired, the older same-slot quote is
+not separately attached before the question and receives no summary check;
+other quotes and all recent raw messages remain untouched.
+
+When that expiry happens on the short-pronoun follow-up path, and the existing
+`followupQuery` resolved the unique object named in the previous player turn,
+Chat may attach one verbatim recent player message beside the current question.
+It is the actual delivered message that supplied the update, marked with the
+separate provider-only `【应用提供的参考资料 · 近期玩家原话】` prefix and the same
+suffix. It is not an earlier-quote turn, is not counted in the earlier-quote
+diagnostics, and is never added to the capsule, persisted state or the system
+prompt. It uses the existing 1,200-character provider budget and is omitted
+when it does not fit; the recent raw message itself remains delivered. Direct
+naming, no-update, different-object, proposal and ordinary old-quote paths do
+not take this branch.
+
 The admitted candidate window is filtered to the exact relationship scope and
 still excludes hidden, historical-import, proactive, Date/Call and
 `hideBeforeMessageId` evidence, non-quotable message types, the latest ten

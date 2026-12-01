@@ -3,7 +3,10 @@ import type { HistoryScope } from '../domain/historyImport/types.ts';
 import {
   CHAT_CONTINUITY_PROMPT_VERSION,
   CHAT_CONTINUITY_RECENT_TURNS,
+  CHAT_EARLIER_QUOTE_MAX_CHARS,
+  CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS,
   CHAT_EARLIER_QUOTE_SCAN_MAX_CHARS,
+  CHAT_RECENT_PLAYER_QUOTE_REFERENCE_WRAPPER_CHARS,
   CHAT_EARLIER_QUOTE_SCAN_MAX_MESSAGES,
   CHAT_EARLIER_QUOTE_SCAN_MAX_RAW_CHARS,
   CHAT_EARLIER_QUOTE_SCAN_MAX_VISITS,
@@ -21,6 +24,7 @@ import {
   renderConversationContinuityContext,
   selectEarlierConversationQuotes,
   splitConversationTurnsForSummary,
+  summaryMentionsEarlierQuoteSlot,
   type ConversationContinuityCapsule,
   type ConversationTurn,
   type EarlierConversationQuoteSelection,
@@ -28,6 +32,7 @@ import {
 import {
   isHistoricalContextMessage,
   messageMatchesRelationshipScope,
+  originalChatProviderText,
 } from './messageContext.ts';
 import {
   DB,
@@ -52,6 +57,8 @@ export interface PreparedChatConversationContinuity {
   readonly markdown: string;
   /** Optional older verbatim turns. Empty when disabled, unmatched, or skipped. */
   readonly earlierQuoteMarkdown: string;
+  /** Optional verbatim recent player correction attached beside the question. */
+  readonly recentPlayerQuote: string;
   readonly diagnostic: {
     readonly estimatorId: string;
     readonly trigger: 'message_limit' | 'estimated_token_budget' | 'none';
@@ -71,8 +78,69 @@ export interface PreparedChatConversationContinuity {
     readonly earlierQuoteTruncatedBy: BoundedMessageScanTruncation;
     readonly earlierQuoteTurns: number;
     readonly earlierQuoteChars: number;
+    readonly recentPlayerQuoteChars: number;
   };
 }
+
+const summaryCorrectionNote = (
+  summary: string,
+  selection: EarlierConversationQuoteSelection,
+): string => {
+  if (!summary || !selection.markdown || selection.corrections.length === 0) return '';
+  const correction = [...selection.corrections].reverse().find(item => (
+    summaryMentionsEarlierQuoteSlot({
+      summary,
+      entity: item.entity,
+      time: item.time,
+    })
+  ));
+  if (!correction) return '';
+  const note = `〔原话核对〕${correction.entity}：${correction.value}。`
+    + `这是旧聊天当时说定的${correction.time ? '时间' : '位置'}，更晚的原话优先。`;
+  // The newline that joins the note to the summary counts against the same
+  // 1,200-character quote budget; if it does not fit, keep the quote intact.
+  if (
+    selection.markdown.length
+    + CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS
+    + note.length
+    + 1
+    > CHAT_EARLIER_QUOTE_MAX_CHARS
+  ) return '';
+  return note;
+};
+
+const recentPlayerQuoteFor = (
+  selection: EarlierConversationQuoteSelection,
+  deliveredMessages: readonly Message[],
+): string => {
+  if (!selection.followup || selection.turns.length > 0) return '';
+  const messageId = selection.suppressedByRecentPlayerMessageId;
+  if (messageId === undefined) return '';
+  const message = deliveredMessages.find(item => item.id === messageId);
+  if (
+    !message
+    || message.role !== 'user'
+    || message.type !== 'text'
+    || typeof message.content !== 'string'
+  ) return '';
+  const content = originalChatProviderText(message.content).trim();
+  if (
+    !content
+    || content.length + CHAT_RECENT_PLAYER_QUOTE_REFERENCE_WRAPPER_CHARS
+      > CHAT_EARLIER_QUOTE_MAX_CHARS
+  ) return '';
+  return content;
+};
+
+const continuityProjection = (
+  capsule: ConversationContinuityCapsule | undefined,
+  selection: EarlierConversationQuoteSelection,
+): string => {
+  if (!capsule) return '';
+  const markdown = renderConversationContinuityContext(capsule);
+  const note = summaryCorrectionNote(capsule.summary, selection);
+  return note ? `${markdown}\n${note}` : markdown;
+};
 
 const capsuleAssetId = (scope: HistoryScope): string => (
   createConversationContinuityId(scope, 'chat')
@@ -289,12 +357,32 @@ export const prepareChatConversationContinuity = async (input: {
   }
   const earlierQuoteQuery = latestUserMessage?.type === 'text'
     && typeof latestUserMessage.content === 'string'
-      ? latestUserMessage.content
+      ? originalChatProviderText(latestUserMessage.content)
       : '';
   const earlierQuoteAnchor = latestUserMessage
     && Number.isFinite(latestUserMessage.timestamp)
     ? latestUserMessage.timestamp
     : (input.now ?? Date.now());
+  const earlierQuotePreviousUserText = priorUser?.type === 'text'
+    && !latestUserMessage?.replyTo
+    && priorUser.timestamp >= earlierQuoteCutoff(earlierQuoteAnchor, earlierQuoteWeeks)
+    && priorUser.timestamp <= earlierQuoteAnchor
+    && isEarlierQuoteRecallMessage(priorUser, input.scope, input.hideBeforeMessageId)
+    ? originalChatProviderText(priorUser.content) : undefined;
+  const latestRecentUserIndex = latestUserMessage
+    ? plan.recentMessages.findIndex(message => message.id === latestUserMessage.id)
+    : -1;
+  const recentBeforeCurrent = latestRecentUserIndex > 0
+    ? plan.recentMessages.slice(0, latestRecentUserIndex)
+    : [];
+  const recentPlayerMessages = earlierQuoteEnabled
+    ? recentBeforeCurrent.filter(message => (
+      message.role === 'user'
+      && message.type === 'text'
+      && typeof message.content === 'string'
+      && isEarlierQuoteRecallMessage(message, input.scope, input.hideBeforeMessageId)
+    ))
+    : [];
   let earlierQuoteWindow = earlierQuoteEnabled ? input.earlierQuoteWindow : undefined;
   let earlierQuoteWindowRead = Boolean(earlierQuoteWindow?.windowRead);
   if (earlierQuoteEnabled && !earlierQuoteWindow && earlierQuoteQuery.trim()) {
@@ -337,15 +425,11 @@ export const prepareChatConversationContinuity = async (input: {
       return selectEarlierConversationQuotes({
         turns: earlierQuoteCandidates,
         query: earlierQuoteQuery,
-        previousUserText: priorUser?.type === 'text'
-          && !latestUserMessage?.replyTo
-          && priorUser.timestamp >= earlierQuoteCutoff(earlierQuoteAnchor, earlierQuoteWeeks)
-          && priorUser.timestamp <= earlierQuoteAnchor
-          && isEarlierQuoteRecallMessage(priorUser, input.scope, input.hideBeforeMessageId)
-          ? priorUser.content : undefined,
+        previousUserText: earlierQuotePreviousUserText,
         userName: input.userName,
         characterName: input.characterName,
         excludeMessageIds: new Set(deliveredMessages.map(message => message.id)),
+        recentPlayerMessages,
       });
     } catch (error) {
       console.warn(
@@ -379,6 +463,7 @@ export const prepareChatConversationContinuity = async (input: {
       recentMessages: [...scopedLiveMessages],
       markdown: '',
       earlierQuoteMarkdown: earlierQuote.markdown,
+      recentPlayerQuote: '',
       diagnostic: {
         estimatorId: CONVERSATION_TOKEN_ESTIMATOR_ID,
         trigger: 'none',
@@ -388,6 +473,7 @@ export const prepareChatConversationContinuity = async (input: {
         summaryPasses: 0,
         usedExistingCapsule: false,
         fallback: false,
+        recentPlayerQuoteChars: 0,
         ...earlierQuoteResult(earlierQuote),
       },
     };
@@ -401,6 +487,7 @@ export const prepareChatConversationContinuity = async (input: {
       recentMessages: [...scopedLiveMessages],
       markdown: '',
       earlierQuoteMarkdown: earlierQuote.markdown,
+      recentPlayerQuote: '',
       diagnostic: {
         estimatorId: CONVERSATION_TOKEN_ESTIMATOR_ID,
         trigger: plan.trigger,
@@ -410,6 +497,7 @@ export const prepareChatConversationContinuity = async (input: {
         summaryPasses: 0,
         usedExistingCapsule: false,
         fallback: false,
+        recentPlayerQuoteChars: 0,
         ...earlierQuoteResult(earlierQuote),
       },
     };
@@ -453,11 +541,13 @@ export const prepareChatConversationContinuity = async (input: {
     };
     await saveChatContinuityCapsule(capsule);
     const earlierQuote = earlierQuoteFor(plan.recentMessages);
+    const recentPlayerQuote = recentPlayerQuoteFor(earlierQuote, plan.recentMessages);
     return {
       recentMessages: [...plan.recentMessages],
       capsule,
-      markdown: renderConversationContinuityContext(capsule),
+      markdown: continuityProjection(capsule, earlierQuote),
       earlierQuoteMarkdown: earlierQuote.markdown,
+      recentPlayerQuote,
       diagnostic: {
         estimatorId: CONVERSATION_TOKEN_ESTIMATOR_ID,
         trigger: plan.trigger,
@@ -468,6 +558,7 @@ export const prepareChatConversationContinuity = async (input: {
         compactedThroughMessageId: targetThroughMessageId,
         usedExistingCapsule: storedCapsuleIsValid,
         fallback: false,
+        recentPlayerQuoteChars: recentPlayerQuote.length,
         ...earlierQuoteResult(earlierQuote),
       },
     };
@@ -478,11 +569,13 @@ export const prepareChatConversationContinuity = async (input: {
       ? scopedLiveMessages.filter(message => message.id > fallbackCapsule.throughMessageId)
       : scopedLiveMessages.slice(-Math.max(1, input.messageLimit));
     const earlierQuote = earlierQuoteFor(fallbackMessages);
+    const recentPlayerQuote = recentPlayerQuoteFor(earlierQuote, fallbackMessages);
     return {
       recentMessages: fallbackMessages,
       capsule: fallbackCapsule,
-      markdown: fallbackCapsule ? renderConversationContinuityContext(fallbackCapsule) : '',
+      markdown: continuityProjection(fallbackCapsule, earlierQuote),
       earlierQuoteMarkdown: earlierQuote.markdown,
+      recentPlayerQuote,
       diagnostic: {
         estimatorId: CONVERSATION_TOKEN_ESTIMATOR_ID,
         trigger: plan.trigger,
@@ -493,6 +586,7 @@ export const prepareChatConversationContinuity = async (input: {
         compactedThroughMessageId: fallbackCapsule?.throughMessageId,
         usedExistingCapsule: Boolean(fallbackCapsule),
         fallback: true,
+        recentPlayerQuoteChars: recentPlayerQuote.length,
         ...earlierQuoteResult(earlierQuote),
       },
     };

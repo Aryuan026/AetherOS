@@ -59,11 +59,28 @@ export interface ConversationContinuityPlan {
   readonly recentMessages: readonly Message[];
 }
 
+export interface EarlierConversationQuoteCorrection {
+  readonly entity: string;
+  readonly value: string;
+  readonly time: boolean;
+  readonly firstMessageId: number;
+}
+
 export interface EarlierConversationQuoteSelection {
   readonly turns: readonly ConversationTurn[];
   readonly markdown: string;
   /** Rendered block length, including the fixed safety header. */
   readonly renderedChars: number;
+  /**
+   * Structured final corrections whose complete turn group was actually
+   * delivered. The selector's literal entity/value is reused; callers must not
+   * parse them back out of markdown.
+   */
+  readonly corrections: readonly EarlierConversationQuoteCorrection[];
+  /** This result came from the existing short-pronoun follow-up query. */
+  readonly followup: boolean;
+  /** Recent player message that suppressed a would-be older quote. */
+  readonly suppressedByRecentPlayerMessageId?: number;
 }
 
 export interface ConversationContinuityCapsule {

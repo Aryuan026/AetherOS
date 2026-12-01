@@ -1,4 +1,5 @@
 import type { Message } from '../../types.ts';
+import { originalChatProviderText } from '../../utils/messageContext.ts';
 import { extractExplicitRecallCueTerms } from '../../utils/memoryCore/deliveryProfile';
 import {
   createHistoryScopeKey,
@@ -11,6 +12,7 @@ import type {
   ConversationContinuitySurface,
   ConversationContinuitySurfaceContract,
   ConversationTurn,
+  EarlierConversationQuoteCorrection,
   EarlierConversationQuoteSelection,
 } from './types.ts';
 
@@ -69,10 +71,17 @@ export const CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX = '\n【历史记录结束】\n
 export const CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS = (
   CHAT_EARLIER_QUOTE_REFERENCE_PREFIX.length + CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX.length
 );
+export const CHAT_RECENT_PLAYER_QUOTE_REFERENCE_PREFIX = '【应用提供的参考资料 · 近期玩家原话】\n';
+export const CHAT_RECENT_PLAYER_QUOTE_REFERENCE_WRAPPER_CHARS = (
+  CHAT_RECENT_PLAYER_QUOTE_REFERENCE_PREFIX.length
+  + CHAT_EARLIER_QUOTE_REFERENCE_SUFFIX.length
+);
 export const EMPTY_EARLIER_QUOTE_SELECTION: EarlierConversationQuoteSelection = {
   turns: [],
   markdown: '',
   renderedChars: 0,
+  corrections: [],
+  followup: false,
 };
 
 export const normalizeEarlierQuoteWeeks = (value: unknown): number => {
@@ -379,8 +388,7 @@ const earlierQuoteMessageText = (message: Message): string | null => {
   if (message.type === 'image') return '[图片]';
   if (message.type === 'emoji') return '[表情]';
   if (message.type !== 'text' || typeof message.content !== 'string') return null;
-  const [original] = message.content.split('%%BILINGUAL%%');
-  return original.replace(/\s+/g, ' ').trim() || null;
+  return originalChatProviderText(message.content).replace(/\s+/g, ' ').trim() || null;
 };
 
 const EARLIER_QUOTE_ASK_SHAPE = /[？?]|吗|呢|哪|什么|谁|几点|多少|几(?:岁|个|只|次|件|本|张|杯|瓶|把|台|部|楼)|怎么|为什么|是不是|对不对|对吧|是吧|来着|还是|或者/;
@@ -702,6 +710,64 @@ const earlierQuoteAskMatches = (
   return variant;
 };
 
+const EARLIER_QUOTE_UPDATE_PREDICATE = /^(?:改到|改在|改成|改为|改期|改时间|改了个时间|换了个时间|换个时间|换时间|换到|换在|换成|挪到|移到|搬到|放到|放在|收在|收到|收进|搁在|搁到|藏在|藏到|摆在|摆到|挂在|挂到|塞进|塞到|存进|存到|埋到|埋进|推迟到|推迟|提前到|提前|调到|调至|延期到|延到|改地点|改位置)/;
+const EARLIER_QUOTE_UPDATE_GAP = /^[这次回刚现已经又后来今天明晚本周周末马上临突发最终最后就也还直接正式的时间日期地点位置场次那]{0,8}$/;
+const EARLIER_QUOTE_UPDATE_ANSWER_LEAD = /^(?:最新|现在|目前|时间|日期|改到|改在|定在|定为|是|为|已经|最终|最后)/;
+
+const earlierQuoteUpdateValue = (value: string, time: boolean): boolean => {
+  const answer = value
+    .replace(/^(?:了|啦|吧|呢|啊|呀|的)+/, '')
+    .replace(/^(?:最新|现在|目前|时间|日期|已经|最终|最后|是|为|在|到)+/, '')
+    .trim();
+  if (!answer || /^(?:不是|并非|没有|没|不|未)/.test(answer)) return false;
+  if (time) return EARLIER_QUOTE_TIME_EVIDENCE.test(answer);
+  return !EARLIER_QUOTE_TIME_EVIDENCE.test(answer)
+    && /(?:里|上|下|内|外|旁|边|面|处|间|室|馆|店|站|楼|层|柜|架|箱|袋)(?:了)?$/.test(answer);
+};
+
+const earlierQuoteUpdatePredicateAt = (
+  clause: string,
+  start: number,
+): { end: number } | null => {
+  for (let gap = 0; gap <= 8; gap += 1) {
+    if (!EARLIER_QUOTE_UPDATE_GAP.test(clause.slice(start, start + gap))) continue;
+    const predicate = EARLIER_QUOTE_UPDATE_PREDICATE.exec(clause.slice(start + gap));
+    if (predicate) return { end: start + gap + predicate[0].length };
+  }
+  return null;
+};
+
+const earlierQuoteContainsNewerUpdate = (content: string, ask: EarlierQuoteAsk): boolean => {
+  const entity = ask.entity.toLowerCase();
+  for (const sentence of content.split(/[。！!？?；;\n]+/)) {
+    const clauses = sentence.split(/[，,]/);
+    for (let index = 0; index < clauses.length; index += 1) {
+      const clause = clauses[index];
+      const lower = clause.toLowerCase();
+      let subjectAt = lower.indexOf(entity);
+      while (subjectAt >= 0) {
+        const predicate = earlierQuoteUpdatePredicateAt(clause, subjectAt + entity.length);
+        if (predicate) {
+          const rest = clause
+            .slice(predicate.end)
+            .replace(/^(?:了|啦|吧|呢|啊|呀|的)+/, '')
+            .trim();
+          if (earlierQuoteUpdateValue(rest, ask.time)) return true;
+          if (!rest && index + 1 < clauses.length) {
+            const next = clauses[index + 1].trim();
+            if (
+              EARLIER_QUOTE_UPDATE_ANSWER_LEAD.test(next)
+              && earlierQuoteUpdateValue(next, ask.time)
+            ) return true;
+          }
+        }
+        subjectAt = lower.indexOf(entity, subjectAt + 1);
+      }
+    }
+  }
+  return false;
+};
+
 const earlierQuoteSplitCoordinatedAsks = (text: string): string[] => {
   const parts: string[] = [];
   let start = 0;
@@ -927,6 +993,35 @@ const earlierQuoteFinalCorrectionLabel = (entity: string, value: string, time: b
   `〔这段聊天里，${entity}最后一次更正的${time ? '时间' : '位置'}是『${value}』〕`
 );
 
+// Bind the slot to the words immediately after the named subject. A date in
+// an exhibition guide or the location of an object's case belongs to that noun.
+const SUMMARY_TIME_PREDICATE = /^(?:的)?(?:(?:开始|举办|预约)?(?:时间|日期))?(?:(?:后来|现在|已经|又|仍|还)?(?:是|为|在|改为|改到|改在|定在|定于|推迟到|提前到))?/;
+const STARTS_WITH_TIME = new RegExp(`^(?:上午|下午|中午|晚上|凌晨|早上)?(?:${EARLIER_QUOTE_TIME_EVIDENCE.source})`);
+const SUMMARY_LOCATION_PREDICATE = /^(?:的)?(?:位置|地点)?(?:仍然|仍|还|现在|已经|原先|又)?(?:被)?(?:放|收|搁|落|藏|夹|塞|摆|挂|压|存|埋|插|停|挪|移|换|改)?(?:在|到|进|于|是|为)/;
+
+export const summaryMentionsEarlierQuoteSlot = (input: {
+  summary: string;
+  entity: string;
+  time: boolean;
+}): boolean => {
+  const entity = input.entity.toLowerCase();
+  if (!entity) return false;
+  return earlierQuoteClauses(input.summary.toLowerCase()).some(clause => {
+    for (let at = clause.indexOf(entity); at >= 0; at = clause.indexOf(entity, at + entity.length)) {
+      const before = clause.slice(0, at);
+      if (/[\p{L}\p{N}]$/u.test(before) && !/(?:把|将|说|提到|确认|提醒)$/.test(before)) continue;
+      const tail = clause.slice(at + entity.length).trimStart();
+      if (input.time) {
+        if (STARTS_WITH_TIME.test(tail.replace(SUMMARY_TIME_PREDICATE, ''))) return true;
+      } else {
+        const relation = SUMMARY_LOCATION_PREDICATE.exec(tail);
+        if (relation && earlierQuoteUpdateValue(tail.slice(relation[0].length), false)) return true;
+      }
+    }
+    return false;
+  });
+};
+
 interface QuoteSelectionInput {
   turns: readonly ConversationTurn[];
   query: string;
@@ -934,25 +1029,50 @@ interface QuoteSelectionInput {
   userName: string;
   characterName: string;
   excludeMessageIds?: ReadonlySet<number>;
+  /**
+   * Already exact-scope/hideBefore-filtered recent player text, excluding the
+   * triggering message. It is only consulted against the asks parsed in this
+   * call, so direct questions and pronoun follow-ups share one parser.
+   */
+  recentPlayerMessages?: readonly Message[];
 }
 
 export const selectEarlierConversationQuotes = (input: QuoteSelectionInput): EarlierConversationQuoteSelection => {
   const direct = selectQuoteMatches(input);
   if (direct.turns.length || !input.previousUserText) return direct;
   const query = followupQuery(input.query.trim(), input.previousUserText);
-  return query ? selectQuoteMatches({ ...input, query }) : direct;
+  if (!query) return direct;
+  return { ...selectQuoteMatches({ ...input, query }), followup: true };
 };
 
 const selectQuoteMatches = (input: QuoteSelectionInput): EarlierConversationQuoteSelection => {
   const query = input.query.replace(/\s+/g, ' ').trim();
-  if (!query || input.turns.length === 0) {
+  if (!query || input.turns.length === 0 || !earlierQuoteHasAskShape(query)) {
     return EMPTY_EARLIER_QUOTE_SELECTION;
   }
 
-  const asks = earlierQuoteAsksForQuery(query);
-  if (asks.length === 0 || !earlierQuoteHasAskShape(query)) {
-    return EMPTY_EARLIER_QUOTE_SELECTION;
-  }
+  const parsedAsks = earlierQuoteAsksForQuery(query);
+  if (!parsedAsks.length) return EMPTY_EARLIER_QUOTE_SELECTION;
+  const recentPlayerMessages = (input.recentPlayerMessages ?? []).filter(message => (
+    message.role === 'user'
+    && message.type === 'text'
+    && typeof message.content === 'string'
+  )).map(message => ({ id: message.id, content: originalChatProviderText(message.content) }))
+    .filter(message => !EARLIER_QUOTE_USER_PROPOSAL.test(message.content)).reverse();
+  const suppressedAsks: EarlierQuoteAsk[] = [];
+  let suppressedByRecentPlayerMessageId: number | undefined;
+  const asks = parsedAsks.filter(ask => {
+    if (!(ask.time || ask.location)) return true;
+    const update = recentPlayerMessages.find(message => (
+      earlierQuoteContainsNewerUpdate(message.content, ask)
+    ));
+    if (!update) return true;
+    suppressedAsks.push(ask);
+    if (suppressedByRecentPlayerMessageId === undefined) {
+      suppressedByRecentPlayerMessageId = update.id;
+    }
+    return false;
+  });
   const maxBodyChars = CHAT_EARLIER_QUOTE_MAX_CHARS
     - CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS
     - CHAT_EARLIER_QUOTE_HEADER.length
@@ -977,6 +1097,18 @@ const selectQuoteMatches = (input: QuoteSelectionInput): EarlierConversationQuot
     if (item) byTurn.set(turn, item);
   }
   if (!byTurn.size) return EMPTY_EARLIER_QUOTE_SELECTION;
+  const suppressedQuoteFound = suppressedAsks.length > 0
+    && [...byTurn.values()].some(item => suppressedAsks.some(ask => (
+      earlierQuoteAskMatches(item, ask) !== null
+    )));
+  if (asks.length === 0) {
+    return {
+      ...EMPTY_EARLIER_QUOTE_SELECTION,
+      suppressedByRecentPlayerMessageId: suppressedQuoteFound
+        ? suppressedByRecentPlayerMessageId
+        : undefined,
+    };
+  }
 
   for (const [index, turn] of input.turns.entries()) {
     const item = byTurn.get(turn);
@@ -1052,6 +1184,7 @@ const selectQuoteMatches = (input: QuoteSelectionInput): EarlierConversationQuot
   candidates.sort(byScore);
 
   const selected: Array<{ turn: ConversationTurn; rendered: string }> = [];
+  const deliveredCorrections: EarlierConversationQuoteCorrection[] = [];
   let bodyChars = 0;
   for (const candidate of candidates) {
     if (selected.length >= CHAT_EARLIER_QUOTE_MAX_TURNS || bodyChars >= maxBodyChars) break;
@@ -1081,8 +1214,26 @@ const selectQuoteMatches = (input: QuoteSelectionInput): EarlierConversationQuot
       seenTurnText.add(item.signature);
     }
     bodyChars += cost;
+    // A correction is only authoritative when its whole labelled group was
+    // delivered; a group clipped by dedupe/budget keeps no correction receipt.
+    if (candidate.revisions.length > 0 && deduped.length === group.length) {
+      const finalRevision = candidate.revisions[candidate.revisions.length - 1];
+      deliveredCorrections.push({
+        entity: finalRevision.entity,
+        value: finalRevision.value,
+        time: finalRevision.time,
+        firstMessageId: finalRevision.item.turn.firstMessageId,
+      });
+    }
   }
-  if (selected.length === 0) return EMPTY_EARLIER_QUOTE_SELECTION;
+  if (selected.length === 0) {
+    return {
+      ...EMPTY_EARLIER_QUOTE_SELECTION,
+      suppressedByRecentPlayerMessageId: suppressedQuoteFound
+        ? suppressedByRecentPlayerMessageId
+        : undefined,
+    };
+  }
 
   selected.sort((left, right) => (
     left.turn.firstMessageId - right.turn.firstMessageId
@@ -1094,5 +1245,12 @@ const selectQuoteMatches = (input: QuoteSelectionInput): EarlierConversationQuot
     turns: selected.map(item => item.turn),
     markdown,
     renderedChars: markdown.length,
+    corrections: deliveredCorrections.sort(
+      (left, right) => left.firstMessageId - right.firstMessageId,
+    ),
+    followup: false,
+    suppressedByRecentPlayerMessageId: suppressedQuoteFound
+      ? suppressedByRecentPlayerMessageId
+      : undefined,
   };
 };
