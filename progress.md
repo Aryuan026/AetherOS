@@ -30,9 +30,13 @@ to the ruling on player replay.
 Revising the agreement reissues pending offers, retains authored words and
 requires fresh consent from everyone involved. Locked and settled offers keep
 their terms. With a possible ending or death across two open seats, the earlier
-story time resolves first (offer ID breaks ties). A later locked decision waits
+story time resolves first. At the same tick a possible death precedes victory,
+then ordinary play; equal stakes use seat order, never offer ID. A later locked decision waits
 visibly for an earlier pending one and resumes when that seat commits. Ordinary
-disjoint decisions can still progress independently.
+disjoint decisions can still progress independently. A new possible ending
+must not predate either seat's committed clock. Replaying a resolved decision
+uses its frozen seat packet, while `readCurrentSeat` reads the latest condition,
+holdings and observations. A cancelled decision has no scene to replay.
 
 - `npm run verify:story-table` covers the pure kernel and IndexedDB adapter
   with a simulated provider. It also runs in `verify:health`.

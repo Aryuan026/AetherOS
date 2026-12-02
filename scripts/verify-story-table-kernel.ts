@@ -28,6 +28,7 @@ import {
   interpretPlayerWords,
   readPlayerWords,
   readDecisionForSeat,
+  readCurrentSeat,
   changeAgreement,
   keepPlayerPlan,
   confirmPlayerWords,
@@ -157,6 +158,74 @@ for (const moves of [
   settle(t, a.id, noRoll);
   assert.throws(() => d(t, { ...contest, at: 20 }), /stale story time/);
 }
+// A new ending can't be inserted before the other seat's already durable evening.
+{
+  const trial = { ...ref, runId: 'late-ending' };
+  await createTable(trial, setup);
+  const evening = { ...gate('tea', { lead: 'two', certain: 'won' }), at: 21 };
+  const earlyWin = gate('finish', { victory: true, certain: 'won' });
+  const late = await openDecision(trial, evening, 0);
+  await actOnOffer(trial, evening.id, late, 'two', 'act');
+  const committed = await readTable(trial);
+  await assert.rejects(openDecision(trial, earlyWin, committed.version), /at or after 21/);
+  assert.deepEqual(await readTable(trial), committed);
+  // An independent, non-terminal morning is still playable. The ending can be offered again at 21.
+  const morning = gate('walk', { certain: 'won' });
+  const early = await openDecision(trial, morning, committed.version);
+  await actOnOffer(trial, morning.id, early, 'one', 'act');
+  const v = await openDecision(trial, { ...earlyWin, at: 21 }, (await readTable(trial)).version);
+  await actOnOffer(trial, earlyWin.id, v, 'one', 'act');
+  const final = await readTable(trial);
+  assert.equal(final.end, 'won');
+  assert.deepEqual(final.times, { one: 21, two: 21 });
+  assert.deepEqual(final.turns[0], committed.turns[0]);
+  const t = lab(), vEarly = d(t, earlyWin), vLate = d(t, evening);
+  intent(t, evening, vLate, 'two', 'act');
+  assert.equal(settle(t, evening.id, noRoll), undefined);
+  intent(t, earlyWin, vEarly, 'one', 'act');
+  settle(t, earlyWin.id, noRoll);
+  assert.equal(t.end, 'won');
+  assert.deepEqual(t.times, { one: 8, two: 0 });
+  assert.equal(findRound(t, evening.id).status, 'cancelled');
+}
+{
+  const t = lab(), late = { ...gate('fall', { lead: 'two' }), at: 21 };
+  intent(t, late, d(t, late), 'two', 'act');
+  settle(t, late.id, noRoll);
+  establishDanger(t, { id: 'last', decisionId: 'last-seat', cue: '钟声', consequence: 'death' }, t.version);
+  const last = gate('last-seat');
+  assert.throws(() => d(t, last), /at or after 21/);
+  // Widening consent while a previously harmless offer is pending cannot create an ending in the past.
+  const fatal = t.profile;
+  reviseAgreement(t, { ...fatal, mortal: { one: false, two: true } }, ['one', 'two']);
+  d(t, last);
+  reviseAgreement(t, fatal, ['one', 'two']);
+  intent(t, last, findRound(t, last.id).version, 'one', 'act');
+  assert.equal(settle(t, last.id, noRoll), undefined);
+  assert.equal(findRound(t, last.id).status, 'cancelled');
+  assert.deepEqual(t.alive, { one: true, two: false });
+  assert.equal(t.end, null);
+  assert(!('facts' in seatView(t, last.id, 'one')));
+}
+// Both offers are on the table. Renaming them or sending the win first cannot erase a same-tick death.
+for (const [deathId, winId] of [['a', 'z'], ['z', 'a']]) {
+  for (const winnerFirst of [false, true]) {
+    const t = lab();
+    establishDanger(t, { id: 'fog', decisionId: deathId, cue: '雾线', consequence: 'death' }, t.version);
+    const death = gate(deathId), win = gate(winId, { lead: 'two', certain: 'won', victory: true });
+    const offers = winnerFirst ? [win, death] : [death, win];
+    for (const o of offers) d(t, o);
+    for (const o of offers) {
+      intent(t, o, findRound(t, o.id).version, o === win ? 'two' : 'one', 'act');
+      settle(t, o.id, noRoll);
+      if (o === win && winnerFirst) assert.equal(findRound(t, win.id).status, 'locked');
+    }
+    assert.deepEqual(t.alive, { one: false, two: true });
+    assert.deepEqual(t.times, { one: 8, two: 8 });
+    assert.equal(t.end, 'won');
+    assert.equal(findRound(t, deathId).packets.one?.conclusion, null);
+  }
+}
 // One draw only. The profile changes an actual threshold; later revisions do not change locked stakes.
 for (const [difficulty, expected] of [
   ['casual', 'won'],
@@ -257,6 +326,8 @@ for (const [mortal, helper, ...rest] of [
   settle(t, a.id, noRoll);
   assert.equal(t.end, 'won');
   assert.equal(findRound(t, 'unrelated').status, 'cancelled');
+  assert.equal(seatView(t, 'unrelated', 'two').status, 'cancelled');
+  assert(!('holdings' in seatView(t, 'unrelated', 'two')));
 }
 // An evening ending cannot overwrite the morning. Reordering two commits or delaying consent is safe.
 for (const first of ['fall', 'finish', 'offline'] as const) {
@@ -361,6 +432,27 @@ try {
   assert.equal((await readTable(ref)).turns[0].status, 'performed');
 } finally {
   globalThis.fetch = original;
+}
+// Returning the key changes the live seat, never the performed handover or its visible evidence.
+{
+  const replay = await readDecisionForSeat(ref, 'gift', 'two');
+  assert.equal(replay.status, 'performed');
+  assert.equal(replay.time, 4);
+  assert.deepEqual(replay.holdings, ['钥匙']);
+  const giveBack: Offer = { id: 'return', title: '归还', at: 9,
+    rule: { kind: 'give', item: '钥匙', from: 'two', to: 'one' } };
+  const version = await openDecision(ref, giveBack, (await readTable(ref)).version);
+  const pending = await readDecisionForSeat(ref, 'return', 'two');
+  assert.equal(pending.status, 'pending');
+  assert.deepEqual(pending.holdings, ['钥匙']);
+  for (const seat of ['one', 'two'] as const) await actOnOffer(ref, 'return', version, seat, 'act');
+  assert.deepEqual(await readDecisionForSeat(ref, 'gift', 'two'), replay);
+  const now = await readCurrentSeat(ref, 'two');
+  assert.deepEqual(now.holdings, []);
+  assert.equal(now.time, 9);
+  assert(now.facts.some((f) => f.text.includes('归还')));
+  assert(!JSON.stringify(replay).includes('归还'));
+  assert(!JSON.stringify(await readCurrentSeat(ref, 'one')).includes('青瓷'));
 }
 // Words belong to their submitting seat. Neither clever fiction nor the interpreter may mint a ruling.
 const speechRef = { ...ref, runId: 'speech' };

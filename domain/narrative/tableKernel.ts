@@ -196,6 +196,21 @@ function item(t: Table, id: string) {
 function danger(t: Table, decisionId: string) {
   return t.hazards.find((h) => h.decisionId === decisionId);
 }
+// Fixed table rule for concurrent offers, known before either seat acts.
+export const sameTimeRule = '同一时刻已摆上桌的行动，先处理可能致命的危险，再判通关，再处理普通行动；同类需要排先后时，一席先。';
+function stakes(t: Table, o: Offer, required: Seat[], mortal: Profile['mortal']) {
+  if (o.rule.kind === 'challenge') {
+    const h = danger(t, o.id);
+    if (h?.consequence === 'death' && required.some((s) => mortal[s])) return 0;
+    if (!h && o.rule.victory && o.rule.certain !== 'lost') return 1;
+  }
+  return 2;
+}
+function wouldBackdateEnding(t: Table, o: Offer, required: Seat[], mortal: Profile['mortal']) {
+  if (o.at >= Math.max(t.times.one, t.times.two)) return false;
+  const risk = stakes(t, o, required, mortal);
+  return risk === 1 || (risk === 0 && seats.every((s) => !t.alive[s] || (required.includes(s) && mortal[s])));
+}
 // A different future scene may be prepared while an offline seat considers this one.
 export function establishDanger(t: Table, h: Hazard, expected: number) {
   active(t);
@@ -254,6 +269,8 @@ export function offerTurn(t: Table, input: Offer, expected: number) {
     Number.isSafeInteger(input.at) && required.every((s) => t.alive[s] && input.at >= t.times[s]),
     'Unavailable seat or stale story time',
   );
+  check(!wouldBackdateEnding(t, input, required, t.profile.mortal),
+    'Ending cannot precede settled play; offer it at or after ' + Math.max(t.times.one, t.times.two));
   check(
     !t.turns.some(
       (r) =>
@@ -278,28 +295,44 @@ export function offerTurn(t: Table, input: Offer, expected: number) {
   t.turns.push(round);
   return round.version;
 }
+export function currentSeatState(t: Table, s: Seat) {
+  check(seats.includes(s), 'Unknown seat');
+  return {
+    seat: s,
+    time: t.times[s],
+    condition: t.alive[s] ? ('alive' as const) : ('out' as const),
+    holdings: t.items.filter((i) => i.holder === s).map((i) => i.id),
+    facts: t.facts.filter((f) => f.audience === 'public' || f.audience === s),
+    conclusion: t.end,
+  };
+}
 export function seatView(t: Table, id: string, s: Seat) {
   const r = findRound(t, id);
   check(r.required.includes(s), 'Not addressed to this seat');
-  const h = danger(t, id);
+  const packet = r.packets[s];
   // No other player's submission, hidden condition, unplayed prose, or director notes.
-  return {
+  const decision = {
     seat: s,
     offerId: id,
     offerVersion: r.version,
     at: r.offer.at,
     title: r.offer.title,
     ownIntent: r.intents.find((i) => i.seat === s)?.move,
-    ruling: r.packets[s]?.ruling,
+    ruling: packet?.ruling,
     status: r.status,
     waitingForEarlier: !!r.waitingForEarlier,
-    cue: h?.cue,
+    cue: danger(t, id)?.cue,
     threshold: r.threshold,
     mortality: r.mortal[s],
-    facts: t.facts.filter((f) => f.audience === 'public' || f.audience === s),
-    holdings: t.items.filter((i) => i.holder === s).map((i) => i.id),
-    condition: t.alive[s] ? ('alive' as const) : ('out' as const),
   };
+  if (r.status === 'pending' || r.status === 'locked') {
+    const { facts, holdings, condition } = currentSeatState(t, s);
+    return { ...decision, status: r.status, facts, holdings, condition };
+  }
+  if (r.status === 'cancelled') return { ...decision, status: r.status };
+  check(packet, 'Missing frozen seat packet');
+  return { ...decision, status: r.status, time: packet.time, condition: packet.condition,
+    holdings: packet.holdings, facts: packet.memories, conclusion: packet.conclusion, outcome: packet.outcome };
 }
 // These are descriptions for this seat, not the private referee rule or the peer's intent.
 export function moveOptions(rule: Rule, s: Seat): Partial<Record<Move, string>> {
@@ -349,19 +382,14 @@ export function settle(t: Table, id: string, roll = rollD6): Outcome | undefined
   check(r.status === 'locked', 'Waiting for designated seat');
   // Each seat has at most one open decision, so there can be only one independent peer.
   const peer = t.turns.find((x) => x !== r && unfinished(x));
-  const mayEndOrKill = (x: Round) => {
-    const rule = x.offer.rule;
-    if (rule.kind !== 'challenge' || x.intents.some((i) =>
-      i.seat === rule.lead ? i.move !== 'act' : i.move === 'block')) return false;
-    const hazard = danger(t, x.offer.id);
-    return (!hazard && rule.victory && rule.certain !== 'lost') ||
-      (hazard?.consequence === 'death' && x.required.some((s) => x.mortal[s]));
-  };
-  if (!peer || (peer.status === 'pending' && !mayEndOrKill(r) && !mayEndOrKill(peer)))
+  if (!peer) return settleLocked(t, r, roll);
+  const priority = (x: Round) => stakes(t, x.offer, x.required, x.mortal);
+  const mayEndOrKill = (x: Round) => priority(x) < 2 && attemptingChallenge(x);
+  if (peer.status === 'pending' && !mayEndOrKill(r) && !mayEndOrKill(peer))
     return settleLocked(t, r, roll);
-  const peerFirst = peer.offer.at < r.offer.at ||
-    (peer.offer.at === r.offer.at && peer.offer.id < r.offer.id);
-  const [first, second] = peerFirst ? [peer, r] : [r, peer];
+  const order = peer.offer.at - r.offer.at || priority(peer) - priority(r) ||
+    (peer.required[0] === 'one' ? -1 : 1);
+  const [first, second] = order < 0 ? [peer, r] : [r, peer];
   if (first.status === 'locked') {
     settleLocked(t, first, roll);
     if (second.status === 'locked') settleLocked(t, second, roll);
@@ -371,7 +399,23 @@ export function settle(t: Table, id: string, roll = rollD6): Outcome | undefined
   }
   return r.result;
 }
-function settleLocked(t: Table, r: Round, roll: () => number): Outcome {
+// A missing intent can still become an attempt; an explicit avoid/withdraw/block cannot.
+function attemptingChallenge(r: Round) {
+  const rule = r.offer.rule;
+  return rule.kind === 'challenge' && !r.intents.some((i) =>
+    i.seat === rule.lead ? i.move !== 'act' : i.move === 'block');
+}
+function cancel(r: Round) {
+  delete r.waitingForEarlier;
+  r.status = 'cancelled';
+}
+function settleLocked(t: Table, r: Round, roll: () => number): Outcome | undefined {
+  // Recheck the locked terms: a pending offer may have gained mortality, or predate this guard.
+  if (attemptingChallenge(r) && wouldBackdateEnding(t, r.offer, r.required, r.mortal)) {
+    cancel(r);
+    t.version++;
+    return;
+  }
   const id = r.offer.id;
   const rule = r.offer.rule,
     choice = (s: Seat) => r.intents.find((i) => i.seat === s)?.move;
@@ -423,17 +467,14 @@ function settleLocked(t: Table, r: Round, roll: () => number): Outcome {
   }
   for (const s of r.required) t.times[s] = r.offer.at;
   if (t.end) for (const x of t.turns) {
-    if (x !== r && unfinished(x)) {
-      delete x.waitingForEarlier;
-      x.status = 'cancelled';
-    }
+    if (x !== r && unfinished(x)) cancel(x);
   }
   delete r.waitingForEarlier;
   r.result = out;
   r.status = 'settled';
   t.version++;
   for (const s of r.required) {
-    const v = seatView(t, id, s);
+    const v = currentSeatState(t, s);
     let ruling = {
       passed: '你没有参与这次行动。',
       blocked: '行动受阻，这次没有达成目标。',

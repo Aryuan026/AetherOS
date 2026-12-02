@@ -211,7 +211,8 @@ async function tryWords() {
   try {
     const scene = await run('readDecisionForSeat', trial, d.id, d.seat);
     console.log(['本地临时试桌。你是第' + (d.seat === 'one' ? '一' : '二') + '席，另一席为固定样本。', scene.title,
-      ...scene.facts.map((f) => f.text), scene.cue, '持有物品：' + (scene.holdings.join('、') || '无'),
+      ...scene.facts.map((f) => f.text), scene.cue, await page.evaluate(() => window.storyTable.sameTimeRule),
+      '持有物品：' + (scene.holdings.join('、') || '无'),
       '故事时间：' + scene.at + '，难度门槛：' + scene.threshold + '，' +
         (scene.mortality ? '本席角色可能死亡。' : '本席角色免于死亡。')].filter(Boolean).join('\n'));
     const words = args.join(' ') || (await input?.question('你打算怎么做？ '));
@@ -264,6 +265,10 @@ async function verify() {
   await run('actOnOffer', chance, 'cross', rollOffer, 'one', 'act');
   const rolled = (await run('readTable', chance)).turns[0].result;
   assert(rolled.die >= 1 && rolled.die <= 6);
+  const tea = { id: 'tea', at: 21, title: '晚茶',
+    rule: { kind: 'challenge', lead: 'two', together: false, certain: 'won', victory: false } };
+  const teaVersion = await run('openDecision', chance, tea, (await run('readTable', chance)).version);
+  await run('actOnOffer', chance, tea.id, teaVersion, 'two', 'act');
   const give = await run(
     'openDecision',
     ref,
@@ -302,6 +307,13 @@ async function verify() {
   const resumed = await run('readTable', fatal);
   assert.deepEqual(resumed, verdict);
   assert.deepEqual(await run('settleDecision', chance, 'cross'), rolled);
+  const evening = await run('readTable', chance);
+  const finish = { id: 'finish', at: 8, title: '抵达终点', rule: { ...tea.rule, lead: 'one', victory: true } };
+  await assert.rejects(run('openDecision', chance, finish, evening.version), /at or after 21/);
+  assert.deepEqual(await run('readTable', chance), evening);
+  const finishVersion = await run('openDecision', chance, { ...finish, at: 21 }, evening.version);
+  await run('actOnOffer', chance, finish.id, finishVersion, 'one', 'act');
+  assert.equal((await run('readTable', chance)).end, 'won');
   await run('actOnOffer', ref, 'gift', give, 'two', 'act');
   const carried = await run('readTable', ref);
   assert.equal(carried.items[0].holder, 'two');
@@ -361,6 +373,12 @@ async function verify() {
   assert.equal(keyRound.status, 'performed');
   assert.equal(keyRound.prose.two, usedKey.prose);
   assert(usedKey.ruling.includes('成功'));
+  const giftReplay = await run('readDecisionForSeat', ref, 'gift', 'two');
+  const returnVersion = await run('openDecision', ref, {
+    id: 'return', title: '归还钥匙', at: 9,
+    rule: { kind: 'give', from: 'two', to: 'one', item: '黄铜钥匙' },
+  }, (await run('readTable', ref)).version);
+  for (const seat of ['two', 'one']) await run('actOnOffer', ref, 'return', returnVersion, seat, 'act');
   const conflicts = [];
   for (const order of [
     ['one', 'two'],
@@ -446,6 +464,15 @@ async function verify() {
   assert.equal((await run('readTable', speech.trial)).turns[0].result.code, 'blocked');
   await stop();
   await launch();
+  assert.deepEqual(await run('readDecisionForSeat', ref, 'gift', 'two'), giftReplay);
+  assert.equal(giftReplay.status, 'performed');
+  assert.equal(giftReplay.time, 4);
+  assert.deepEqual(giftReplay.holdings, ['黄铜钥匙']);
+  assert(!giftReplay.facts.some((f) => f.text.includes('归还钥匙')));
+  const now = await run('readCurrentSeat', ref, 'two');
+  assert.equal(now.time, 9);
+  assert.deepEqual(now.holdings, []);
+  assert(now.facts.some((f) => f.text.includes('归还钥匙')));
   const originals = await run('readPlayerWords', speech.trial, speech.d);
   assert.deepEqual(
     originals.map((x) => [x.words, x.confirmed]),

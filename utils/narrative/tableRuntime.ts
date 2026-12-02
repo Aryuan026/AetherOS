@@ -1,6 +1,7 @@
 import { DB } from '../db.ts';
 import { extractContent, safeFetchJson } from '../safeApi.ts';
 import {
+  currentSeatState,
   establishDanger,
   findRound,
   moveOptions,
@@ -23,6 +24,7 @@ import {
   type TableRef,
   type WordDraft,
 } from '../../domain/narrative/tableKernel.ts';
+export { sameTimeRule } from '../../domain/narrative/tableKernel.ts';
 
 // Host-side API, not a public player transport. One short pilot campaign per asset;
 // do not enable long-book use until the planned per-scene paging work.
@@ -99,6 +101,9 @@ function latestDraft(r: ReturnType<typeof findRound>, seat: Seat) {
 }
 export async function readDecisionForSeat(ref: TableRef, id: string, seat: Seat) {
   return seatView(await readTable(ref), id, seat);
+}
+export async function readCurrentSeat(ref: TableRef, seat: Seat) {
+  return currentSeatState(await readTable(ref), seat);
 }
 
 // Coalesce through the durable write. Separate browser processes still count as separate requests.
