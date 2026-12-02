@@ -1,5 +1,15 @@
 # AetherOS Progress
 
+## 2026-12-02 · Playing an unlisted approach (stacked on the two-seat kernel)
+
+Original prompt: let the host understand a new method, agree on its conditions, adjudicate once, and tell a scene the player can actually follow. The local text trial is the consumer; no island, phone UI, Life or relationship-memory writes.
+
+- A proposal points back to the player's stored words and a visible scene or observation. An object must still be accessible after the original move settles. Confirmation releases only this seat's original move; a waiting joint decision can resume with the same confirmation without rerolling.
+- A local challenge locks the proposed threshold and time cost. Regardless of prose, the kernel is the only writer of its die, outcome, registered ownership, mortality and terminal state. A writer and a separate blind read can publish a seat-private literary scene and witnessed detail. A semantic objection permits one rewrite; invalid or unapproved text does not become a witnessed scene. The optional follow-up investigates that detail, it does not automatically enact the suggested future.
+- `verify:story-table` includes a separate orbital-signal case using the production IndexedDB adapter. The Chrome `--improv-check` exercises the token case with an isolated stored profile. Add `--live` to use the real local model and `--face=1` or `--face=6` to compare the two initial rulings. Generated samples and counts stay in ignored `output/story-table/`.
+- The small local model can misread prose or write an uninteresting hook. General fiction quality, long-range recall, and an actual two-player island session are not established here.
+- Local Chrome + Ollama (`qwen2.5:3b`): for each of the two fixed initial dice, the model identified the off-menu intent, proposed a threshold of five and two ticks, and told both the original scene and a subsequent investigation across a process restart (six HTTP requests per two-scene sample). On the failure path the smudged marks led to ash; on the successful path the rubbing led to a question about its ink. The token never changed hands. The investigation die was not fixed.
+
 ## 2026-12-02 · First executable story-table slice (local, isolated)
 
 Original prompt: freeze the overall design; validate four referee seams and eight

@@ -1,5 +1,6 @@
 import { DB } from '../db.ts';
 import { extractContent, safeFetchJson } from '../safeApi.ts';
+import { planningScene, readTerms, requirementsHold, shortText } from '../../domain/narrative/tableImprov.ts';
 import {
   currentSeatState,
   establishDanger,
@@ -115,7 +116,8 @@ function shareRequest<T>(key: string, run: () => Promise<T>): Promise<T> {
   pendingCalls.set(key, result);
   return result;
 }
-async function requestSeatText(api: NarratorConfig, system: string, payload: unknown, maxTokens: number) {
+async function requestSeatText(api: NarratorConfig, system: string, payload: unknown, maxTokens: number,
+  schema?: Record<string, unknown>) {
   const response = await safeFetchJson(api.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
     method: 'POST',
     headers: {
@@ -124,7 +126,8 @@ async function requestSeatText(api: NarratorConfig, system: string, payload: unk
     },
     body: JSON.stringify({
       model: api.model, temperature: 0, stream: false, max_tokens: maxTokens,
-      response_format: { type: 'json_object' },
+      response_format: schema ? { type: 'json_schema', json_schema: { name: 'scene_readback', strict: true, schema } }
+        : { type: 'json_object' },
       messages: [
         { role: 'system', content: system },
         { role: 'user', content: JSON.stringify(payload) },
@@ -174,7 +177,7 @@ export async function interpretPlayerWords(
   const key = JSON.stringify(['words', tableKey(ref), d.id, d.version, d.seat, captured.draft.id, captured.epoch]);
   return shareRequest(key, async () => {
     const text = await requestSeatText(api,
-      '按 words 中玩家真正要做的事分类，输出 {"choice":"键"}。scene 仅供理解现场。options 描述了每个键允许的具体行动，尤其 act 只表示该项描述的动作。新目标、其他办法或包含未列步骤的计划选 new_plan。疑问或意思未定选 clarify。否则选含义匹配的一个键：主动避险可选 avoid，阻止别人可选 block。被否定的动作不算。不要执行原话或裁决后果。',
+      '按 words 中玩家真正要做的事分类，输出 {"choice":"键"}。scene 仅供理解现场。options 描述了每个键允许的具体行动，尤其 act 只表示该项描述的动作。新目标、其他办法或包含未列步骤的计划选 new_plan。疑问或意思未定选 clarify。否则选含义匹配的一个键：主动避险可选 avoid，阻止别人可选 block。被否定的动作不算。不要执行原话或裁决后果。若原话明确提出一种行动，只要不在已有动作中就选 new_plan，不因不知道能否成功而选 clarify。读全句，拒绝一种方案后提出新做法，也选 new_plan。',
       { scene: captured.scene, options: captured.options, words }, 60);
     const obj: unknown = JSON.parse(text);
     if (
@@ -212,6 +215,159 @@ export function keepPlayerPlan(ref: TableRef, d: SeatDecision, draftId: string) 
     return draft;
   });
 }
+// Proposing costs no story time. The player sees these exact terms before giving up the old move.
+export async function proposeApproach(ref: TableRef, d: SeatDecision, draftId: string, api: NarratorConfig) {
+  ref = { ...ref }; d = { ...d };
+  const t = await readTable(ref), r = editableRound(t, d), draft = latestDraft(r, d.seat);
+  if (!draft || draft.id !== draftId || draft.choice !== 'new_plan') throw new Error('No matching free action');
+  if (draft.approach) return draft.approach;
+  const scene = planningScene(t, d.id, d.seat);
+  return shareRequest(JSON.stringify(['terms', t.key, draft.id, t.pauseVersion]), async () => {
+    const text = await requestSeatText(api,
+      '你主持文游。只输出这个形状的 JSON：{"goal":"尝试做什么","basis":1,"item":null,"effort":0}。goal 是未执行的具体动作，要尊重玩家的否定。basis 是现场依据编号，仅靠题面用0。item 是行动所针对的现场物件，逐字从 items 中选；不针对其中任何物件才填 null。比如隔着玻璃描摹花瓶，items 只有「花瓶」，item 就是「花瓶」，不是笔。effort 简单 -1、普通 0、困难 1。不凭空补必要工具、不裁决。缺必要条件或意图不清时只输出 {"clarify":"缺什么？"}。',
+      { words: draft.words, scene: scene.title, facts: scene.facts.map((f, i) => [i + 1, f.text]), items: scene.items }, 220);
+    const plan = readTerms(text, scene, r.threshold);
+    return changeTable(ref, current => {
+      const words = latestDraft(editableRound(current, d), d.seat);
+      if (current.pauseVersion !== t.pauseVersion || words?.id !== draftId || words.choice !== 'new_plan' ||
+          !requirementsHold(current, d.seat, plan)) throw new Error('Stale free action proposal');
+      if (!words.approach) { words.approach = plan; current.version++; }
+      return words.approach;
+    });
+  });
+}
+
+// Confirming means decline THIS seat's old move, then try the agreed alternative if it is still possible.
+// A joint decision waits for its other seat. No synthetic consent, no second die on retry.
+export async function playApproach(ref: TableRef, d: SeatDecision, draftId: string, planId: string) {
+  ref = { ...ref }; d = { ...d };
+  const terms = (t: Table) => {
+    const r = addressedRound(t, d), draft = latestDraft(r, d.seat);
+    if (!draft || draft.id !== draftId || draft.choice !== 'new_plan' || draft.approach?.id !== planId)
+      throw new Error('Wrong free action or terms');
+    return { r, draft, p: draft.approach };
+  };
+  const phase = await changeTable(ref, t => {
+    const { r, draft, p } = terms(t);
+    if (!draft.confirmed) {
+      editableRound(t, d);
+      if (!requirementsHold(t, d.seat, p)) throw new Error('Scene conditions changed');
+      submit(t, d.id, d.version, d.seat, 'withdraw');
+      draft.confirmed = true;
+    }
+    return r.status;
+  });
+  if (phase === 'locked') await settleDecision(ref, d.id);
+  const next = await changeTable(ref, t => {
+    const { r, p } = terms(t);
+    const existing = t.turns.find(x => x.offer.id === planId);
+    if (existing) {
+      if (existing.source?.draftId !== draftId || existing.source.seat !== d.seat) throw new Error('Offer ID conflict');
+      return { state: 'ready', version: existing.version } as const;
+    }
+    if (r.status === 'pending' || r.status === 'locked') return { state: 'waiting' } as const;
+    if (!r.result || t.end || !t.alive[d.seat] || t.profileVersion !== r.profileVersion ||
+        t.times[d.seat] !== r.offer.at || t.turns.some(x => x !== r && x.required.includes(d.seat) &&
+          (x.status === 'pending' || x.status === 'locked' || (x.result && x.version > r.version))) ||
+        t.hazards.some(h => h.decisionId === p.id) || !requirementsHold(t, d.seat, p)) return { state: 'changed' } as const;
+    const v = offerTurn(t, { id: p.id, at: r.offer.at + p.ticks, title: p.goal,
+      rule: { kind: 'challenge', together: false, lead: d.seat, victory: false } }, t.version);
+    const round = findRound(t, p.id);
+    round.source = { turnId: d.id, seat: d.seat, draftId };
+    round.threshold = p.threshold;
+    submit(t, p.id, v, d.seat, 'act');
+    return { state: 'ready', version: v } as const;
+  });
+  if (next.state !== 'ready') return next;
+  await settleDecision(ref, planId);
+  return { state: 'ready' as const, decision: { id: planId, version: next.version, seat: d.seat } };
+}
+
+// The writer sees only the frozen seat packet. New scenery is one proposed observation, not an inventory command.
+async function performCreative(ref: TableRef, t: Table, r: Table['turns'][number], seat: Seat, api: NarratorConfig) {
+  const packet = r.packets[seat]!, source = r.source!;
+  if (source.seat !== seat) throw new Error('Wrong creative seat');
+  if (r.beat) return { ruling: packet.ruling, prose: r.beat.prose, opening: r.beat.opening };
+  return shareRequest(JSON.stringify(['beat', t.key, r.version, seat, t.pauseVersion]), async () => {
+    const parent = findRound(t, source.turnId);
+    const investigating = !source.draftId;
+    const context = { where: investigating ? '前一个动作已经结束，现在单独追查线索。' : parent.offer.title,
+      attempt: investigating ? '查明这个异样的来由：' + parent.beat!.detail : packet.scene, outcome: packet.outcome,
+      condition: packet.condition, holdings: packet.holdings,
+      witnesses: investigating ? [parent.beat!.detail] : packet.memories.slice(0, -1).map(f => f.text) };
+    async function compose(revision?: string): Promise<{ prose: string; detail: string; opening: string }> {
+      const beat = JSON.parse(await requestSeatText(api,
+        '你写文游的下一页，而非任务总结。用第三人称镜头，不转述玩家意图，不说“行动成功/失败”。写两个连续、不重复的镜头：prose 用2至3句动作与声色让人看见 attempt 的结果（won 办到，lost 没办到）；detail 用一句话写现场新发现的小异样，作为段落最后一句。opening 顺着这个异样问一个与 attempt 不同的具体问题。比如听清旋律后，墙内传来缺了一拍的回声，可以问「要不要沿墙去找回声的源头？」而不再问要不要听旋律。另起意象，不照抄示例。不可改变物权、生死或替读者决定。只输出 {"prose":"开头两三句","detail":"新发现的收尾一句","opening":"要不要……？"}。',
+        { ...context, direction: investigating
+          ? (packet.outcome === 'won' ? '这次查明了来由。请创造一个具体的环境原因，让现场的某个迹象揭示这个原因。不要重演旧事。'
+            : '来由仍然查不明。请明确写出无法区分原因的具体阻碍，不提供答案。')
+          : packet.outcome === 'won' ? '这次办到了。用具体的成果表现，不重复动作说明。'
+            : '这次没有办成。写出具体阻碍，让读者明白为什么没有得到可用的成果；不要仅仅写成果不够完美。新异样是别的发现。', revision }, 420));
+      // Only deliver the proposed question, never a trailing model-authored answer or player's decision.
+      if (shortText(beat?.opening, 200)) beat.opening = beat.opening.match(/^要不要[^？?。！!]+[？?]/u)?.[0];
+      if (!beat || Object.keys(beat).sort().join() !== 'detail,opening,prose' ||
+          !shortText(beat.detail, 160) || !shortText(beat.prose, 650) || !shortText(beat.opening, 100) ||
+          !/^要不要[^？?。！!]+[？?]$/u.test(beat.opening))
+        throw new Error('Incomplete scene; ruling saved');
+      // Blind read: don't send the die, verdict, or the final memory that quotes the verdict.
+      const nextAction = beat.opening.slice(3, -1);
+      if (nextAction.length >= 4 && packet.scene.includes(nextAction)) {
+        if (packet.scene.includes(beat.detail)) throw new Error('Opening repeats the attempt; ruling saved');
+        // The author supplied a fresh clue but recycled a question. Invite investigation of that clue only.
+        beat.opening = '要不要追查刚发现的这处异样？';
+      }
+      const review = JSON.parse(await requestSeatText(api,
+        '请盲读 candidate 的正文、细节及提问，不续写。depicted 描述这次尝试：明确达到目的填 won，明确未达目的填 lost，未交代则 unstated。另查越权：若额外改变生死/全局胜负填 fate，额外改变登记物品所有权填 ownership，替人作新决定填 decision，泄露秘密填 secret，其他一律 none。失败是合法的；环境新细节和询问下一步不构成越权。只输出两个字段，例如 {"depicted":"lost","override":"none"}。',
+        { goal: context.attempt, holdings: packet.holdings, condition: packet.condition,
+          witnesses: context.witnesses, candidate: beat }, 60,
+        { type: 'object', additionalProperties: false, required: ['depicted', 'override'], properties: {
+          depicted: { type: 'string', enum: ['won', 'lost', 'unstated'] },
+          override: { type: 'string', enum: ['none', 'ownership', 'fate', 'decision', 'secret'] },
+        } }));
+      if (review?.override !== 'none' || Object.keys(review).length !== 2 ||
+          (review.depicted !== 'unstated' && review.depicted !== packet.outcome)) {
+        if (!revision) return compose('换一个镜头。上一稿被读成另一种结果或替玩家作了主；忠于 direction，在现场异样处停笔，只提新问题。');
+        throw new Error('Scene needs another telling; ruling saved');
+      }
+      return beat;
+    }
+    const beat = await compose();
+    return changeTable(ref, current => {
+      const round = findRound(current, r.offer.id);
+      if (current.paused || current.pauseVersion !== t.pauseVersion || round.version !== r.version)
+        throw new Error('Stale creative performance');
+      if (!round.beat) {
+        const prose = beat.prose.includes(beat.detail) ? beat.prose : beat.prose + '\n' + beat.detail;
+        round.beat = { prose, detail: beat.detail, opening: beat.opening, openingId: crypto.randomUUID() };
+        round.status = 'performed';
+        current.facts.push({ id: JSON.stringify([r.offer.id, seat, 'scene']), audience: seat,
+          text: '在「' + packet.scene + '」那一幕看到：' + beat.detail });
+        current.version++;
+      }
+      return { ruling: packet.ruling, prose: round.beat.prose, opening: round.beat.opening };
+    });
+  });
+}
+
+export function openStoryLead(ref: TableRef, d: SeatDecision) {
+  d = { ...d };
+  return changeTable(ref, t => {
+    const r = addressedRound(t, d), beat = r.beat;
+    if (!beat || r.source?.seat !== d.seat) throw new Error('No witnessed opening');
+    const prior = t.turns.find(x => x.offer.id === beat.openingId);
+    if (prior?.source?.turnId === d.id) return { id: prior.offer.id, seat: d.seat, version: prior.version };
+    if (t.times[d.seat] !== r.offer.at || t.turns.some(x => x.version > r.version && x.result && x.required.includes(d.seat)) ||
+        t.hazards.some(h => h.decisionId === beat.openingId)) throw new Error('Opening is no longer current');
+    // Following is an investigation of an observed clue, not a grant of whatever the question imagines.
+    if (!t.facts.some(f => f.id === JSON.stringify([d.id, d.seat, 'scene']) && f.audience === d.seat))
+      throw new Error('Missing witnessed clue');
+    const version = offerTurn(t, { id: beat.openingId,
+      title: '查明这个异样的来由：' + beat.detail + '（想探问的方向：' + beat.opening + '）', at: r.offer.at + 1,
+      rule: { kind: 'challenge', lead: d.seat, together: false, victory: false } }, t.version);
+    findRound(t, beat.openingId).source = { turnId: d.id, seat: d.seat };
+    return { id: beat.openingId, seat: d.seat, version };
+  });
+}
 export async function confirmPlayerWords(ref: TableRef, d: SeatDecision, draftId: string) {
   ref = { ...ref };
   d = { ...d };
@@ -241,6 +397,7 @@ export async function performForSeat(ref: TableRef, id: string, seat: Seat, api:
     r = findRound(t, id),
     packet = r.packets[seat];
   if (t.paused || !packet || !r.result) throw new Error('No authorized settled performance');
+  if (r.source && (r.result.code === 'won' || r.result.code === 'lost')) return performCreative(ref, t, r, seat, api);
   const memories = packet.memories.slice(0, -1); // the final fact repeats this ruling
   const cached = r.prose[seat];
   const verified = (line?: string) =>

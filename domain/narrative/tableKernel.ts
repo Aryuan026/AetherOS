@@ -52,12 +52,18 @@ export type Rule =
     };
 export type Offer = { id: string; title: string; at: number; rule: Rule };
 export type Move = 'act' | 'withdraw' | 'block' | 'help' | 'avoid';
+export type ApproachTerms = {
+  id: string; goal: string; basisId: string | null; item: string | null;
+  threshold: number; ticks: number;
+};
+export type StoryBeat = { prose: string; detail: string; opening: string; openingId: string };
 export type WordDraft = {
   id: string;
   words: string;
   choice: Move | 'new_plan' | 'clarify' | null;
   confirmed: boolean;
   offerVersion?: number;
+  approach?: ApproachTerms;
 };
 type Intent = { seat: Seat; move: Move };
 type Outcome = {
@@ -91,6 +97,9 @@ type Round = {
   packets: Partial<Record<Seat, Packet>>;
   prose: Partial<Record<Seat, string>>;
   proseDrafts?: Partial<Record<Seat, string>>;
+  // A creative scene belongs only to this solo attempt. Model text never sets a rule or an outcome.
+  source?: { turnId: string; seat: Seat; draftId?: string };
+  beat?: StoryBeat;
 };
 export type Table = Setup & {
   key: string;
@@ -215,7 +224,9 @@ function wouldBackdateEnding(t: Table, o: Offer, required: Seat[], mortal: Profi
 export function establishDanger(t: Table, h: Hazard, expected: number) {
   active(t);
   check(t.version === expected, 'Stale world version');
-  check(!t.turns.some((r) => r.offer.id === h.decisionId), 'Decision already offered');
+  check(!t.turns.some(r => r.offer.id === h.decisionId || r.beat?.openingId === h.decisionId ||
+    Object.values(r.wordDrafts ?? {}).some(drafts => drafts.some(d => d.approach?.id === h.decisionId))),
+    'Decision already offered');
   check(
     label(h.id) &&
       label(h.decisionId) &&
