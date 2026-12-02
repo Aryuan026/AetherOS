@@ -144,6 +144,9 @@ async function stop() {
   const died = once(child, 'exit');
   process.kill(-child.pid, 'SIGKILL');
   await died;
+  // Descendant helpers may inherit the DevTools log pipe. We no longer need it
+  // once the isolated browser exits; it must not keep an interactive terminal open.
+  child.stderr.destroy();
   child = undefined;
   await browser?.close().catch(() => {});
 }
