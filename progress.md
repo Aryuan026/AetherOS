@@ -1,5 +1,64 @@
 # AetherOS Progress
 
+## 2026-12-02 · First executable story-table slice (local, isolated)
+
+Original prompt: freeze the overall design; validate four referee seams and eight
+opening-table counterexamples with code, real requests and save readback before
+the island pilot. No island wiring, player UI, Life/memory promotion or deployment.
+
+The trusted host in `utils/narrative/tableRuntime.ts` creates a relationship +
+route/branch/run scoped table, publishes a versioned offer, accepts each seat's
+move, and commits the locked ruling before generating any prose. A pre-existing
+danger is bound to a decision ID and cue; a later danger cannot be inserted
+into a decision already offered. Independent decisions may proceed on disjoint
+seats; the rule specifies who must act for joint stakes. A corroborated opening
+agreement is supplied by the host, not inferred from chat. Seat authentication
+remains a host responsibility. The local trial accepts player words, retains
+them for their submitting seat, and separates suggestions from confirmed moves.
+Alternative methods are saved for referee consideration, not automatically adjudicated.
+
+The pilot stores one small campaign per existing IndexedDB asset with strict
+transaction durability. No separate database, polling, vector search or bulk
+read. This is not a paged 200-scene runtime. Do not send the trusted table to a
+player. Each narrative request uses only the frozen seat packet, in a fresh
+conversation. The referee's ruling is readable locally, including while the
+provider is offline. The narrator can select an earlier seat-visible observation
+by ID; the runtime quotes the stored wording as history. Free prose is kept as
+a host draft. A fabricated reply or an unverified old prose cache falls back
+to the ruling on player replay.
+
+Revising the agreement reissues pending offers, retains authored words and
+requires fresh consent from everyone involved. Locked and settled offers keep
+their terms. With a possible ending or death across two open seats, the earlier
+story time resolves first. At the same tick a possible death precedes victory,
+then ordinary play; equal stakes use seat order, never offer ID. A later locked decision waits
+visibly for an earlier pending one and resumes when that seat commits. Ordinary
+disjoint decisions can still progress independently. A new possible ending
+must not predate either seat's committed clock. Replaying a resolved decision
+uses its frozen seat packet, while `readCurrentSeat` reads the latest condition,
+holdings and observations. A cancelled decision has no scene to replay.
+
+- `npm run verify:story-table` covers the pure kernel and IndexedDB adapter
+  with a simulated provider. It also runs in `verify:health`.
+- `npm run verify:story-table-browser -- --live` runs isolated Chrome and
+  localhost Ollama (`qwen2.5:3b`); omit `--live` for the fixture. The disposable
+  profile never opens a player's save. Read back `output/story-table/live-readback.json`.
+- `npm run story:try -- --fog` presents the addressed seat's clue and possessions
+  before asking for a move. The token trial remains the default.
+
+The browser regression kills Chrome after an offline performance, reopens the
+same all-out ruling and die, then has the receiving seat actually use the
+transferred key and read back a new performance. The fog clue reaches both the
+seat and its interpreter. Free words to skirt the fog are classified as avoid;
+only confirmation settles them. The tested off-menu proposal remains a plan.
+The provider saw ten HTTP requests: three interpretations, five seat performances
+(including one coalesced concurrent pair), and two independent-tab requests for
+one further performance. Both tabs returned the same persisted result.
+
+Only the exercised commands are ready for independent replay. The island,
+phone performance, long-running save growth, natural two-player storytelling,
+layers of mystery and player-driven shifts in theme remain untested here.
+
 ## 2026-12-01 Chat recall after a correction
 
 A misdated exhibition in an automatically generated continuity summary reproduced a player-visible wrong answer. The optional earlier-quote path now checks the summary against a delivered correction about the same subject and detail. If the player changes that detail again in recent chat, a short follow-up about the named subject can cite the newer original message alongside the question.

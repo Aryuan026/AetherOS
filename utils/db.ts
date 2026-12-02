@@ -2691,10 +2691,11 @@ export const DB = {
   updateAsset: async <T>(
     id: string,
     update: (current: string | null) => { data: string; result: T },
+    durability: IDBTransactionDurability = 'default',
   ): Promise<T> => {
     const db = await openDB();
     return await new Promise<T>((resolve, reject) => {
-      const transaction = db.transaction(STORE_ASSETS, 'readwrite');
+      const transaction = db.transaction(STORE_ASSETS, 'readwrite', { durability });
       const store = transaction.objectStore(STORE_ASSETS);
       const request = store.get(id);
       let result: T;
