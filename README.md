@@ -411,6 +411,21 @@ A: 在 `context/OSContext.tsx` 里维护 `defaultBuiltInCharacters`。内置角�
 
 ## 给想二改的人（开发者区域）
 
+### 用自己的一句话试长篇主持内核（本地外审）
+
+这不是手机书架里已上线的双人游戏。试桌用 AetherOS 的真实存档和裁决代码，另一个席位是固定样本。你可以试着阻止对方争取令牌，也可以提出题目里没有的办法。模型只翻译原话；看到理解后输入「执行」，程序才裁决。新方案留给主持，不会被硬塞成相近动作，更不算已经发生。
+
+在 macOS 或 Linux 上使用 Node 22+、本地 Chrome 和正在运行且装有 `qwen2.5:3b` 的 Ollama：
+
+```sh
+npm ci
+npm run story:try -- "我不拿令牌，我要拦住他。"
+```
+
+macOS 默认寻找 Google Chrome；Linux 已安装 Chrome 时设 `AETHEROS_CHROME` 为其可执行路径，或先运行 `npx playwright-core install chromium`。模型只走本机 `127.0.0.1:11434`。试桌使用临时浏览器资料夹，命令退出即清理，不读取玩家原有存档。
+
+只审程序逻辑可运行 `npm run verify:story-table`，无需 Chrome 或模型。要独立核对断网、杀进程、重启、逐席递送与原话留存，运行 `npm run verify:story-table-browser -- --live`；删掉 `--live` 使用测试替身。实模读回在 `output/story-table/live-readback.json`。这组测试不证明陌生题材的长期游戏性，也不接入日常记忆。
+
 如果你想在这个基础上加功能，先看这几句话：
 
 ### 稳定记忆、前台接续和来源证据分开，别把所有东西都塞进 ContextBuilder

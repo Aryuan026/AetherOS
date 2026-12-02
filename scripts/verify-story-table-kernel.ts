@@ -24,6 +24,10 @@ import {
   settleDecision,
   introduceDanger,
   performForSeat,
+  interpretPlayerWords,
+  readPlayerWords,
+  keepPlayerPlan,
+  confirmPlayerWords,
   setPaused,
 } from '../utils/narrative/tableRuntime.ts';
 
@@ -275,6 +279,62 @@ try {
   assert.equal(current.turns[0].status, 'settled');
   await performForSeat(ref, 'gift', 'two', api);
   assert.equal((await readTable(ref)).turns[0].status, 'performed');
+} finally {
+  globalThis.fetch = original;
+}
+// Words belong to their submitting seat. Neither clever fiction nor the interpreter may mint a ruling.
+const speechRef = { ...ref, runId: 'speech' };
+await createTable(speechRef, setup);
+const speechVersion = await openDecision(speechRef, contest, 0);
+const second = { id: 'token', version: speechVersion, seat: 'two' as const };
+const first = { ...second, seat: 'one' as const };
+const answer = (payload: unknown) =>
+  Response.json({ choices: [{ message: { content: JSON.stringify(payload) } }] });
+try {
+  await actOnOffer(speechRef, 'token', speechVersion, 'one', 'act');
+  globalThis.fetch = async () => answer({ choice: 'won', result: 'change owner' });
+  const strange = '给令牌拍张拓片，再找馆长商量。';
+  await assert.rejects(interpretPlayerWords(speechRef, second, strange, api), /Invalid interpretation/);
+  const [unclassified] = await readPlayerWords(speechRef, second);
+  assert.equal(unclassified.words, strange);
+  assert.equal(unclassified.choice, null);
+  assert.deepEqual(await readPlayerWords(speechRef, first), []);
+  await assert.rejects(confirmPlayerWords(speechRef, second, unclassified.id), /No actionable/);
+  globalThis.fetch = async () => answer({ choice: 'act' });
+  const inaccurate = await interpretPlayerWords(speechRef, second, strange, api);
+  assert.equal(inaccurate.id, unclassified.id);
+  await keepPlayerPlan(speechRef, second, inaccurate.id);
+  await assert.rejects(confirmPlayerWords(speechRef, second, inaccurate.id), /No actionable/);
+  globalThis.fetch = async () => {
+    await setPaused(speechRef, true);
+    await setPaused(speechRef, false);
+    return answer({ choice: 'act' });
+  };
+  await assert.rejects(interpretPlayerWords(speechRef, second, '也许我自己过去。', api), /Stale/);
+  globalThis.fetch = async () => answer({ choice: 'clarify' });
+  const question = await interpretPlayerWords(speechRef, second, '那如果我等一会儿呢？', api);
+  assert.equal(question.choice, 'clarify');
+  await assert.rejects(confirmPlayerWords(speechRef, second, question.id), /No actionable/);
+  globalThis.fetch = async (_url, opts) => {
+    const packet = JSON.parse(JSON.parse(String(opts?.body)).messages[1].content);
+    assert.deepEqual(Object.keys(packet).sort(), ['options', 'scene', 'words']);
+    return answer({ choice: 'block' });
+  };
+  const chosen = await interpretPlayerWords(speechRef, second, '不拿，我拦住对方。', api);
+  for (const wrong of [first, { ...second, version: speechVersion + 1 }])
+    await assert.rejects(confirmPlayerWords(speechRef, wrong, chosen.id));
+  assert.equal((await readTable(speechRef)).turns[0].result, undefined);
+  await confirmPlayerWords(speechRef, second, chosen.id);
+  await confirmPlayerWords(speechRef, second, chosen.id);
+  const done = await readTable(speechRef);
+  assert.equal(done.turns[0].result?.code, 'blocked');
+  assert.equal(done.turns[0].intents.length, 2);
+  const own = await readPlayerWords(speechRef, second);
+  assert(own.some((x) => x.words === strange && x.choice === 'new_plan' && !x.confirmed));
+  assert.deepEqual(
+    own.filter((x) => x.confirmed).map((x) => x.id),
+    [chosen.id],
+  );
 } finally {
   globalThis.fetch = original;
 }

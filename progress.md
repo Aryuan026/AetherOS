@@ -13,7 +13,9 @@ danger is bound to a decision ID and cue; a later danger cannot be inserted
 into a decision already offered. Independent decisions may proceed on disjoint
 seats; the rule specifies who must act for joint stakes. A corroborated opening
 agreement is supplied by the host, not inferred from chat. Seat authentication
-and free-form intent interpretation are not implemented by this kernel.
+remains a host responsibility. The local trial accepts player words, retains
+them for their submitting seat, and separates suggestions from confirmed moves.
+Alternative methods are saved for referee consideration, not automatically adjudicated.
 
 The pilot stores one small campaign per existing IndexedDB asset with strict
 transaction durability. No separate database, polling, vector search or bulk
@@ -29,18 +31,19 @@ Reproduce from this checkout:
 - `npm run verify:story-table`: deterministic state/authority counterexamples and production asset operations with a fake IndexedDB.
 - `npm run verify:story-table-browser -- --live`: dedicated local Chrome profile,
   an actual killed and restarted Chrome process, a disconnected performance,
-  replayed actions, and four stateless Ollama requests on loopback to
+  replayed actions, and six stateless Ollama requests (four prose, two speech interpretations) on loopback to
   `qwen2.5:3b` using invented data. Without `--live` the responder is synthetic.
-  Install/use Playwright for the runner (or point `AETHEROS_PLAYWRIGHT_MODULE`
-  to its existing absolute `index.mjs`); `AETHEROS_CHROME` may select a local
+  `npm ci` installs playwright-core as a development dependency; `AETHEROS_CHROME` may select a local
   Chrome binary. Read back `output/story-table/live-readback.json`. The browser
   profile is disposable; no existing profile or production save is used.
 
 Observed on this checkout: all eight opening counterexamples passed on synthetic
 campaigns. Chrome was killed after the model transport failed; the new process
-read the same all-out ruling and a separately persisted die. The final live pass
-made four local Qwen requests: both participants in the transfer, then both in
-the ending. Only the second seat received the private marker. Reversed arrivals
+read the same all-out ruling and a separately persisted die. The live pass
+rendered the transfer and ending for both seats. Only the second seat received
+the private marker. Two additional real requests distinguished blocking from a
+new plan; re-opening the store recovered both original utterances and only the
+explicitly confirmed move. Reversed arrivals
 both blocked the same contested claim; the alternative route avoided the hazard
 and ended in a win without drawing a die. Typecheck, build, narrative/StoryDesk,
 memory promotion, and the existing whole-device backup regression passed.

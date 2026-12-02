@@ -8,9 +8,11 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { createInterface } from 'node:readline/promises';
 import { build } from 'vite';
-const { chromium } = await import(process.env.AETHEROS_PLAYWRIGHT_MODULE || 'playwright');
-const live = process.argv.includes('--live');
+const { chromium } = await import(process.env.AETHEROS_PLAYWRIGHT_MODULE || 'playwright-core');
+const interactive = process.argv[2] === '--try';
+const live = interactive || process.argv.includes('--live');
 const model = process.env.AETHEROS_PILOT_OLLAMA_MODEL || 'qwen2.5:3b';
 const chrome =
   process.env.AETHEROS_CHROME ||
@@ -59,7 +61,19 @@ const server = http.createServer(async (req, res) => {
             assert.equal(response.status, 200);
             return await response.json();
           })()
-        : { choices: [{ message: { content: '模拟演出；不计真实模型。' } }] };
+        : {
+            choices: [
+              {
+                message: {
+                  content: request.response_format
+                    ? JSON.stringify({
+                        choice: packet.words === '我不拿令牌，我要拦住他。' ? 'block' : 'new_plan',
+                      })
+                    : '模拟演出；不计真实模型。',
+                },
+              },
+            ],
+          };
       call.reply = data.choices[0].message.content;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
@@ -157,7 +171,56 @@ const setup = {
 };
 const run = (name, ...args) =>
   page.evaluate(async ({ name, args }) => await window.storyTable[name](...args), { name, args });
-try {
+async function tokenDecision() {
+  const trial = { ...ref, runId: 'speech' };
+  await run('createTable', trial, { ...setup, items: [{ id: '令牌', holder: null }] });
+  const version = await run(
+    'openDecision',
+    trial,
+    {
+      id: 'last',
+      title: '石门关闭以前，只有一枚令牌。',
+      at: 1,
+      rule: { kind: 'contest', item: '令牌', priority: 'one' },
+    },
+    0,
+  );
+  const d = { id: 'last', version, seat: 'two' };
+  await run('actOnOffer', trial, 'last', version, 'one', 'act'); // synthetic peer, never a real person's seat
+  return { trial, d };
+}
+async function tryWords() {
+  await launch();
+  const { trial, d } = await tokenDecision();
+  const tty = process.stdin.isTTY && process.stdout.isTTY;
+  const input = tty ? createInterface({ input: process.stdin, output: process.stdout }) : null;
+  try {
+    console.log('本地临时试桌。石门即将关闭，只剩一枚令牌。你是第二席；另一席是固定测试样本。');
+    const words = process.argv.slice(3).join(' ') || (await input?.question('你打算怎么做？ '));
+    if (!words) throw new Error('Please pass player words or run in a terminal');
+    const draft = await run('interpretPlayerWords', trial, d, words, api);
+    const meaning = {
+      act: '自己争取令牌',
+      withdraw: '不参加',
+      block: '阻止对方争取令牌',
+      clarify: '需要再说清一点',
+      new_plan: '这是另外的办法',
+    };
+    console.log('你的原话：' + draft.words + '\n主持的理解：' + meaning[draft.choice] + '。尚未执行。');
+    if (draft.choice === 'new_plan' || draft.choice === 'clarify' || !input) return;
+    const reply = (await input.question('回车保留原话；输入“执行”才按这个理解裁决：')).trim();
+    if (reply !== '执行') {
+      await run('keepPlayerPlan', trial, d, draft.id);
+      return;
+    }
+    await run('confirmPlayerWords', trial, d, draft.id);
+    const shown = await run('performForSeat', trial, d.id, d.seat, api);
+    console.log(shown.ruling + '\n' + shown.prose);
+  } finally {
+    input?.close();
+  }
+}
+async function verify() {
   const ctx = await launch();
   await run('createTable', ref, setup);
   await run('createTable', fatal, setup);
@@ -326,6 +389,39 @@ try {
   assert.equal(early.end, 'won');
   assert(!('die' in early.turns[1].result));
   assert.deepEqual(errors, []);
+  // Run the new speech path after the four original prose requests.
+  const speech = await tokenDecision();
+  const extra = '我想把石门上的铭文拓下来，找守门人谈谈。';
+  const idea = await run('interpretPlayerWords', speech.trial, speech.d, extra, api);
+  assert.equal(idea.choice, 'new_plan');
+  assert.equal(idea.words, extra);
+  await assert.rejects(run('confirmPlayerWords', speech.trial, speech.d, idea.id), /No actionable/);
+  assert.deepEqual(await run('readPlayerWords', speech.trial, { ...speech.d, seat: 'one' }), []);
+  const proposal = await run(
+    'interpretPlayerWords',
+    speech.trial,
+    speech.d,
+    '我不拿令牌，我要拦住他。',
+    api,
+  );
+  assert.equal(proposal.choice, 'block');
+  assert.equal((await run('readTable', speech.trial)).turns[0].result, undefined);
+  await run('confirmPlayerWords', speech.trial, speech.d, proposal.id);
+  assert.equal((await run('readTable', speech.trial)).turns[0].result.code, 'blocked');
+  await stop();
+  await launch();
+  const originals = await run('readPlayerWords', speech.trial, speech.d);
+  assert.deepEqual(
+    originals.map((x) => [x.words, x.confirmed]),
+    [
+      [extra, false],
+      [proposal.words, true],
+    ],
+  );
+  assert.equal(calls.length, 6);
+  for (const { packet } of calls.slice(4))
+    assert.deepEqual(Object.keys(packet).sort(), ['options', 'scene', 'words']);
+  assert.deepEqual(errors, []);
   const report = {
     provider: live ? 'local Ollama' : 'fixture',
     model: live ? model : undefined,
@@ -338,7 +434,13 @@ try {
     verdictBefore: verdict.turns[0].status,
     verdictAfterReopen: resumed.turns[0].status,
     terminal: resumed.end,
-    requests: calls.map(({ packet, reply }) => ({
+    speech: {
+      newPlan: idea.choice,
+      mapped: proposal.choice,
+      settled: 'blocked',
+      retainedAfterRestart: originals.length,
+    },
+    requests: calls.slice(0, 4).map(({ packet, reply }) => ({
       seat: packet.seat,
       ruling: packet.ruling,
       condition: packet.condition,
@@ -359,6 +461,10 @@ try {
       calls.length +
       ' calls; no reroll after prose failure.',
   );
+}
+try {
+  if (interactive) await tryWords();
+  else await verify();
 } finally {
   await stop();
   server.closeAllConnections();

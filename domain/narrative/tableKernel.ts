@@ -52,6 +52,12 @@ export type Rule =
     };
 export type Offer = { id: string; title: string; at: number; rule: Rule };
 export type Move = 'act' | 'withdraw' | 'block' | 'help' | 'avoid';
+export type WordDraft = {
+  id: string;
+  words: string;
+  choice: Move | 'new_plan' | 'clarify' | null;
+  confirmed: boolean;
+};
 type Intent = { seat: Seat; move: Move };
 type Outcome = {
   code: 'transferred' | 'claimed' | 'blocked' | 'passed' | 'avoided' | 'won' | 'lost';
@@ -77,6 +83,7 @@ type Round = {
   threshold: number;
   mortal: Record<Seat, boolean>;
   intents: Intent[];
+  wordDrafts?: Partial<Record<Seat, WordDraft[]>>;
   status: 'pending' | 'locked' | 'settled' | 'performed' | 'cancelled';
   result?: Outcome;
   packets: Partial<Record<Seat, Packet>>;
@@ -272,6 +279,20 @@ export function seatView(t: Table, id: string, s: Seat) {
     condition: t.alive[s] ? ('alive' as const) : ('out' as const),
   };
 }
+// These are descriptions for this seat, not the private referee rule or the peer's intent.
+export function moveOptions(rule: Rule, s: Seat): Partial<Record<Move, string>> {
+  const withdraw = '不参加眼前这项行动';
+  if (rule.kind === 'give')
+    return {
+      act: s === rule.from ? '把' + rule.item + '交给对方' : '从对方手里接过' + rule.item,
+      withdraw,
+    };
+  if (rule.kind === 'contest')
+    return { act: '自己争取' + rule.item, block: '阻止对方争取' + rule.item, withdraw };
+  return s === rule.lead
+    ? { act: '按眼前的办法尝试', avoid: '刻意避开眼前的危险，不再尝试这个办法', withdraw }
+    : { help: '协助对方尝试', block: '阻止对方尝试', withdraw };
+}
 export function submit(t: Table, id: string, ver: number, s: Seat, move: Move) {
   const r = findRound(t, id);
   check(r.version === ver && r.required.includes(s), 'Wrong decision or seat');
@@ -282,16 +303,10 @@ export function submit(t: Table, id: string, ver: number, s: Seat, move: Move) {
   }
   active(t);
   check(t.alive[s] && r.status === 'pending', 'Decision unavailable');
-  const rule = r.offer.rule;
-  const allowed =
-    rule.kind === 'give'
-      ? ['act', 'withdraw']
-      : rule.kind === 'contest'
-        ? ['act', 'block', 'withdraw']
-        : s === rule.lead
-          ? ['act', 'avoid', 'withdraw']
-          : ['help', 'block', 'withdraw'];
-  check(allowed.includes(move), 'Move not valid for this role');
+  check(
+    Object.prototype.hasOwnProperty.call(moveOptions(r.offer.rule, s), move),
+    'Move not valid for this role',
+  );
   r.intents.push({ seat: s, move });
   t.version++;
   if (r.required.every((seat) => r.intents.some((i) => i.seat === seat))) r.status = 'locked';
