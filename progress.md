@@ -1,5 +1,54 @@
 # AetherOS Progress
 
+## 2026-12-02 · First executable story-table slice (local, isolated)
+
+Original prompt: freeze the overall design; validate four referee seams and eight
+opening-table counterexamples with code, real requests and save readback before
+the island pilot. No island wiring, player UI, Life/memory promotion or deployment.
+
+The trusted host in `utils/narrative/tableRuntime.ts` creates a relationship +
+route/branch/run scoped table, publishes an immutable offer, accepts each seat's
+move, and commits the locked ruling before generating any prose. A pre-existing
+danger is bound to a decision ID and cue; a later danger cannot be inserted
+into a decision already offered. Independent decisions may proceed on disjoint
+seats; the rule specifies who must act for joint stakes. A corroborated opening
+agreement is supplied by the host, not inferred from chat. Seat authentication
+and free-form intent interpretation are not implemented by this kernel.
+
+The pilot stores one small campaign per existing IndexedDB asset with strict
+transaction durability. No separate database, polling, vector search or bulk
+read. This is not a paged 200-scene runtime. Do not send the trusted table to a
+player. Each narrative request uses only the frozen seat packet, in a fresh
+conversation. The caller receives a canonical ruling and a separate literary
+line. An early live sample misread which character had received the key; that
+is why visible ownership and terminal outcomes are rendered from the ruling,
+not recovered from generated wording.
+
+Reproduce from this checkout:
+
+- `npm run verify:story-table`: deterministic state/authority counterexamples and production asset operations with a fake IndexedDB.
+- `npm run verify:story-table-browser -- --live`: dedicated local Chrome profile,
+  an actual killed and restarted Chrome process, a disconnected performance,
+  replayed actions, and four stateless Ollama requests on loopback to
+  `qwen2.5:3b` using invented data. Without `--live` the responder is synthetic.
+  Install/use Playwright for the runner (or point `AETHEROS_PLAYWRIGHT_MODULE`
+  to its existing absolute `index.mjs`); `AETHEROS_CHROME` may select a local
+  Chrome binary. Read back `output/story-table/live-readback.json`. The browser
+  profile is disposable; no existing profile or production save is used.
+
+Observed on this checkout: all eight opening counterexamples passed on synthetic
+campaigns. Chrome was killed after the model transport failed; the new process
+read the same all-out ruling and a separately persisted die. The final live pass
+made four local Qwen requests: both participants in the transfer, then both in
+the ending. Only the second seat received the private marker. Reversed arrivals
+both blocked the same contested claim; the alternative route avoided the hazard
+and ended in a win without drawing a die. Typecheck, build, narrative/StoryDesk,
+memory promotion, and the existing whole-device backup regression passed.
+
+Only the exercised commands are ready for independent replay. The island,
+phone performance, long-running save growth, natural two-player storytelling,
+layers of mystery and player-driven shifts in theme remain untested here.
+
 ## 2026-12-01 Chat recall after a correction
 
 A misdated exhibition in an automatically generated continuity summary reproduced a player-visible wrong answer. The optional earlier-quote path now checks the summary against a delivered correction about the same subject and detail. If the player changes that detail again in recent chat, a short follow-up about the named subject can cite the newer original message alongside the question.

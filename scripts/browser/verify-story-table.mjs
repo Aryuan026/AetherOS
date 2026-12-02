@@ -1,0 +1,367 @@
+/** Isolated transport test, not a player UI. --live uses only localhost Ollama, synthetic text, no key.
+ * Requires Playwright (or AETHEROS_PLAYWRIGHT_MODULE) and Chrome (or AETHEROS_CHROME).
+ * Keeps a small synthetic report under ignored output/. Never attaches to an existing browser. */
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { build } from 'vite';
+const { chromium } = await import(process.env.AETHEROS_PLAYWRIGHT_MODULE || 'playwright');
+const live = process.argv.includes('--live');
+const model = process.env.AETHEROS_PILOT_OLLAMA_MODEL || 'qwen2.5:3b';
+const chrome =
+  process.env.AETHEROS_CHROME ||
+  (process.platform === 'darwin'
+    ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+    : chromium.executablePath());
+const dir = await mkdtemp(path.join(tmpdir(), 'aetheros-referee-'));
+const bundle = await build({
+  configFile: false,
+  logLevel: 'error',
+  publicDir: false,
+  build: {
+    write: false,
+    minify: false,
+    lib: { entry: 'utils/narrative/tableRuntime.ts', name: 'storyTable', formats: ['iife'] },
+  },
+});
+const js = (Array.isArray(bundle) ? bundle[0] : bundle).output.find((e) => e.type === 'chunk').code;
+const calls = [],
+  errors = [];
+let child, browser, page;
+const server = http.createServer(async (req, res) => {
+  try {
+    if (req.url === '/kernel.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript' });
+      res.end(js);
+      return;
+    }
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const request = JSON.parse(body);
+      const packet = JSON.parse(request.messages[1].content);
+      assert.equal(request.messages.length, 2);
+      assert.equal(req.headers.authorization, undefined);
+      const call = { packet, model: request.model, reply: '' };
+      calls.push(call);
+      const data = live
+        ? await (async () => {
+            const response = await fetch('http://127.0.0.1:11434/v1/chat/completions', {
+              method: 'POST',
+              body,
+              headers: { 'Content-Type': 'application/json' },
+              signal: AbortSignal.timeout(90000),
+            });
+            assert.equal(response.status, 200);
+            return await response.json();
+          })()
+        : { choices: [{ message: { content: '模拟演出；不计真实模型。' } }] };
+      call.reply = data.choices[0].message.content;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+      return;
+    }
+    if (req.url !== '/') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html;charset=utf-8' });
+    res.end(
+      '<!DOCTYPE html><meta charset=utf-8><link rel="icon" href="data:,"><title>Isolated story kernel probe</title><pre>Local storage probe, no player interface</pre><script src="/kernel.js"></script>',
+    );
+  } catch (e) {
+    errors.push(String(e));
+    res.writeHead(502);
+    res.end('{}');
+  }
+});
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const origin = 'http://127.0.0.1:' + server.address().port;
+async function launch() {
+  child = spawn(
+    chrome,
+    [
+      '--headless=new',
+      '--no-first-run',
+      '--disable-background-networking',
+      '--disable-extensions',
+      '--remote-debugging-address=127.0.0.1',
+      '--remote-debugging-port=0',
+      '--user-data-dir=' + dir,
+      'about:blank',
+    ],
+    { detached: true, stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+  const ws = await new Promise((resolve, reject) => {
+    let logs = '';
+    const timer = setTimeout(() => reject(Error('Isolated Chrome did not start')), 15000);
+    child.once('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.once('exit', () => {
+      clearTimeout(timer);
+      reject(Error('Chrome exited'));
+    });
+    child.stderr.on('data', (chunk) => {
+      logs = (logs + chunk).slice(-8192);
+      const url = logs.match(/DevTools listening on (ws:\/\/[^\s]+)/)?.[1];
+      if (url) {
+        clearTimeout(timer);
+        resolve(url);
+      }
+    });
+  });
+  browser = await chromium.connectOverCDP(ws);
+  const ctx = browser.contexts()[0];
+  page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.goto(origin);
+  await page.waitForFunction(() => typeof storyTable?.readTable === 'function');
+  return ctx;
+}
+async function stop() {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const died = once(child, 'exit');
+  process.kill(-child.pid, 'SIGKILL');
+  await died;
+  child = undefined;
+  await browser?.close().catch(() => {});
+}
+const ref = {
+  progressBundleId: 'test',
+  personaMaskId: 'mask',
+  charId: 'companion',
+  routeId: 'pilot',
+  branchId: 'main',
+  runId: 'keys',
+};
+const fatal = { ...ref, runId: 'ending' };
+const chance = { ...ref, runId: 'die' };
+const secret = '青瓷暗号';
+const api = { baseUrl: origin + '/v1', model };
+const setup = {
+  acceptedBy: ['one', 'two'],
+  profile: { difficulty: 'inferno', mortal: { one: true, two: true } },
+  items: [{ id: '黄铜钥匙', holder: 'one' }],
+  facts: [
+    { id: 'f', text: '站台钟响了。', audience: 'public' },
+    { id: 's', text: '我的记号是' + secret + '。', audience: 'two' },
+  ],
+  hazards: [{ id: 'fog', decisionId: 'fog', cue: '白雾绕过了界线。', consequence: 'death' }],
+};
+const run = (name, ...args) =>
+  page.evaluate(async ({ name, args }) => await window.storyTable[name](...args), { name, args });
+try {
+  const ctx = await launch();
+  await run('createTable', ref, setup);
+  await run('createTable', fatal, setup);
+  await run('createTable', chance, setup);
+  const rollOffer = await run(
+    'openDecision',
+    chance,
+    {
+      id: 'cross',
+      at: 2,
+      title: '赶船',
+      rule: { kind: 'challenge', lead: 'one', together: false, victory: false },
+    },
+    0,
+  );
+  await run('actOnOffer', chance, 'cross', rollOffer, 'one', 'act');
+  const rolled = (await run('readTable', chance)).turns[0].result;
+  assert(rolled.die >= 1 && rolled.die <= 6);
+  const give = await run(
+    'openDecision',
+    ref,
+    {
+      id: 'gift',
+      at: 4,
+      title: '站台交接',
+      rule: { kind: 'give', from: 'one', to: 'two', item: '黄铜钥匙' },
+    },
+    0,
+  );
+  await run('actOnOffer', ref, 'gift', give, 'one', 'act');
+  await run('actOnOffer', ref, 'gift', give, 'two', 'act');
+  const make = await run(
+    'openDecision',
+    fatal,
+    {
+      id: 'fog',
+      at: 9,
+      title: '渡过雾界',
+      rule: { kind: 'challenge', lead: 'one', together: true, victory: false },
+    },
+    0,
+  );
+  await run('actOnOffer', fatal, 'fog', make, 'one', 'act');
+  await run('actOnOffer', fatal, 'fog', make, 'two', 'help');
+  const verdict = await run('readTable', fatal);
+  assert.equal(verdict.end, 'all_out');
+  assert.equal(verdict.turns[0].status, 'settled');
+  await ctx.setOffline(true);
+  await assert.rejects(run('performForSeat', fatal, 'fog', 'one', api));
+  assert.equal(calls.length, 0);
+  await stop();
+  await launch(); // a new OS process and new page, same disk profile, no copied conversation
+  const resumed = await run('readTable', fatal);
+  assert.deepEqual(resumed, verdict);
+  assert.deepEqual(await run('settleDecision', chance, 'cross'), rolled);
+  await run('actOnOffer', ref, 'gift', give, 'two', 'act');
+  const carried = await run('readTable', ref);
+  assert.equal(carried.items[0].holder, 'two');
+  assert.equal(carried.turns.length, 1);
+  const unlock = {
+    id: 'unlock',
+    at: 6,
+    title: '使用钥匙',
+    rule: { kind: 'challenge', lead: 'one', together: false, victory: false, requiresItem: '黄铜钥匙' },
+  };
+  await assert.rejects(run('openDecision', ref, unlock, carried.version), /not held/);
+  await run('openDecision', ref, { ...unlock, rule: { ...unlock.rule, lead: 'two' } }, carried.version);
+  const performances = [];
+  for (const seat of ['one', 'two'])
+    performances.push(await run('performForSeat', ref, 'gift', seat, api));
+  for (const seat of ['one', 'two'])
+    performances.push(await run('performForSeat', fatal, 'fog', seat, api));
+  assert(performances[0].ruling.includes('不在你手中'));
+  assert(performances[1].ruling.includes('现在由你保管'));
+  assert(performances.slice(2).every((p) => p.ruling.includes('死亡') && p.ruling.includes('本局结束')));
+  const received = calls.map((x) => x.packet);
+  assert.equal(calls.length, 4);
+  assert(!JSON.stringify(received[0]).includes(secret));
+  assert(JSON.stringify(received[1]).includes(secret));
+  assert.deepEqual(received[0].holdings, []);
+  assert.deepEqual(received[1].holdings, ['黄铜钥匙']);
+  assert(received.slice(2).every((p) => p.condition === 'out' && p.conclusion === 'all_out'));
+  assert(calls.every((x) => x.reply.trim()));
+  assert(!calls[0].reply.includes(secret));
+  assert.deepEqual((await run('readTable', fatal)).turns[0].result, verdict.turns[0].result);
+  assert.equal((await run('readTable', fatal)).turns[0].status, 'performed');
+  await run('performForSeat', fatal, 'fog', 'one', api);
+  assert.equal(calls.length, 4);
+  await assert.rejects(
+    run(
+      'openDecision',
+      fatal,
+      {
+        id: 'extra',
+        title: 'more',
+        at: 11,
+        rule: { kind: 'challenge', lead: 'one', together: false, victory: true },
+      },
+      (await run('readTable', fatal)).version,
+    ),
+    /finished/,
+  );
+  const conflicts = [];
+  for (const order of [
+    ['one', 'two'],
+    ['two', 'one'],
+  ]) {
+    const trial = { ...ref, runId: 'conflict-' + order[0] };
+    await run('createTable', trial, { ...setup, items: [{ id: '令牌', holder: null }] });
+    const ver = await run(
+      'openDecision',
+      trial,
+      {
+        id: 'token',
+        at: 1,
+        title: '最后一枚令牌',
+        rule: { kind: 'contest', item: '令牌', priority: 'one' },
+      },
+      0,
+    );
+    for (const seat of order)
+      await run('actOnOffer', trial, 'token', ver, seat, seat === 'one' ? 'act' : 'block');
+    const t = await run('readTable', trial);
+    conflicts.push(t.turns[0].result);
+    assert.equal(t.items[0].holder, null);
+  }
+  assert.deepEqual(conflicts[0], conflicts[1]);
+  assert.equal(conflicts[0].code, 'blocked');
+  const bypass = { ...ref, runId: 'alternate' };
+  await run('createTable', bypass, setup);
+  const avoided = await run(
+    'openDecision',
+    bypass,
+    {
+      id: 'fog',
+      at: 1,
+      title: '看清界线',
+      rule: { kind: 'challenge', lead: 'one', together: false, victory: false },
+    },
+    0,
+  );
+  await run('actOnOffer', bypass, 'fog', avoided, 'one', 'avoid');
+  const safe = await run('readTable', bypass);
+  assert.equal(safe.turns[0].result.code, 'avoided');
+  assert(safe.alive.one);
+  const exit = await run(
+    'openDecision',
+    bypass,
+    {
+      id: 'finish',
+      at: 2,
+      title: '用钥匙开侧门',
+      rule: {
+        kind: 'challenge',
+        lead: 'one',
+        requiresItem: '黄铜钥匙',
+        together: false,
+        certain: 'won',
+        victory: true,
+      },
+    },
+    safe.version,
+  );
+  await run('actOnOffer', bypass, 'finish', exit, 'one', 'act');
+  const early = await run('readTable', bypass);
+  assert.equal(early.end, 'won');
+  assert(!('die' in early.turns[1].result));
+  assert.deepEqual(errors, []);
+  const report = {
+    provider: live ? 'local Ollama' : 'fixture',
+    model: live ? model : undefined,
+    processKilled: true,
+    persistedDie: rolled.die,
+    reverseArrival: conflicts.map((o) => o.code),
+    avoidedHazard: safe.turns[0].result.code,
+    earlyEnding: early.end,
+    duplicateTransfers: 0,
+    verdictBefore: verdict.turns[0].status,
+    verdictAfterReopen: resumed.turns[0].status,
+    terminal: resumed.end,
+    requests: calls.map(({ packet, reply }) => ({
+      seat: packet.seat,
+      ruling: packet.ruling,
+      condition: packet.condition,
+      holdings: packet.holdings,
+      hasSecret: JSON.stringify(packet).includes(secret),
+      reply,
+    })),
+  };
+  await mkdir('output/story-table', { recursive: true });
+  await writeFile(
+    'output/story-table/' + (live ? 'live-readback' : 'stub') + '.json',
+    JSON.stringify(report, null, 2) + '\n',
+  );
+  console.log(
+    'Browser restart + seat delivery OK; ' +
+      report.provider +
+      '; ' +
+      calls.length +
+      ' calls; no reroll after prose failure.',
+  );
+} finally {
+  await stop();
+  server.closeAllConnections();
+  await new Promise((resolve) => server.close(resolve));
+  await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
