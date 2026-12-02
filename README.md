@@ -420,9 +420,12 @@ A: 在 `context/OSContext.tsx` 里维护 `defaultBuiltInCharacters`。内置角�
 ```sh
 npm ci
 npm run story:try -- "我不拿令牌，我要拦住他。"
+npm run story:try -- --fog
 ```
 
 macOS 默认寻找 Google Chrome；Linux 已安装 Chrome 时设 `AETHEROS_CHROME` 为其可执行路径，或先运行 `npx playwright-core install chromium`。模型只走本机 `127.0.0.1:11434`。试桌使用临时浏览器资料夹，命令退出即清理，不读取玩家原有存档。
+
+雾界试桌会先展示本席能看见的迹象、物品和约定，再听你用自己的话决定怎么走。裁决后先显示程序判词。主持可从本席此前的见闻中选一句作回响，自由撰写的描写保留为待核草稿。
 
 只审程序逻辑可运行 `npm run verify:story-table`，无需 Chrome 或模型。要独立核对断网、杀进程、重启、逐席递送与原话留存，运行 `npm run verify:story-table-browser -- --live`；删掉 `--live` 使用测试替身。实模读回在 `output/story-table/live-readback.json`。这组测试不证明陌生题材的长期游戏性，也不接入日常记忆。
 

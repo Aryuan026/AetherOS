@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
+import { DB } from '../utils/db.ts';
 import {
   startTable,
   offerTurn,
@@ -26,6 +27,8 @@ import {
   performForSeat,
   interpretPlayerWords,
   readPlayerWords,
+  readDecisionForSeat,
+  changeAgreement,
   keepPlayerPlan,
   confirmPlayerWords,
   setPaused,
@@ -173,7 +176,7 @@ for (const [difficulty, expected] of [
     settle(t, a.id, () => {
       draws++;
       return 2;
-    }).code,
+    })?.code,
     expected,
   );
   settle(t, a.id, noRoll);
@@ -201,7 +204,7 @@ for (const [difficulty, expected] of [
     () => d(t, { ...a, rule: { kind: 'challenge', lead: 'one', together: false, victory: false } }),
     /reused/,
   );
-  assert.equal(settle(t, a.id, noRoll).code, 'avoided');
+  assert.equal(settle(t, a.id, noRoll)?.code, 'avoided');
   assert(t.alive.one);
   assert.throws(
     () =>
@@ -229,7 +232,7 @@ for (const [mortal, helper, ...rest] of [
   intent(t, a, ver, 'one', 'act');
   assert.throws(() => settle(t, a.id, noRoll), /Waiting/);
   intent(t, a, ver, 'two', helper);
-  assert.equal(settle(t, a.id, noRoll).code, 'lost');
+  assert.equal(settle(t, a.id, noRoll)?.code, 'lost');
   assert.equal(t.end, rest[0]);
   assert.equal(t.alive.one, !mortal);
   if (!t.alive.one) assert.throws(() => d(t, gate('again')), /finished|Unavailable/);
@@ -255,6 +258,61 @@ for (const [mortal, helper, ...rest] of [
   assert.equal(t.end, 'won');
   assert.equal(findRound(t, 'unrelated').status, 'cancelled');
 }
+// An evening ending cannot overwrite the morning. Reordering two commits or delaying consent is safe.
+for (const first of ['fall', 'finish', 'offline'] as const) {
+  const t = lab(), morning = gate('fall'),
+    evening = { ...gate('finish', { lead: 'two', victory: true, certain: 'won' }), at: 21 };
+  const v1 = d(t, morning), v2 = d(t, evening);
+  intent(t, evening, v2, 'two', 'act');
+  if (first === 'offline') {
+    assert.equal(settle(t, 'finish', noRoll), undefined);
+    assert.equal(findRound(t, 'finish').status, 'locked');
+    assert.equal(t.end, null);
+    assert.deepEqual(t.times, {one: 0, two: 0});
+  }
+  intent(t, morning, v1, 'one', 'act');
+  settle(t, first === 'finish' ? 'finish' : 'fall', noRoll);
+  assert.equal(findRound(t, 'fall').result?.code, 'lost');
+  assert.equal(findRound(t, 'fall').packets.one?.conclusion, null);
+  assert.equal(findRound(t, 'finish').result?.code, 'won');
+  assert.deepEqual(t.alive, {one: false, two: true});
+  assert.equal(t.end, 'won');
+  assert.deepEqual(t.times, {one: 8, two: 21});
+}
+{
+  const t = lab(), a = gate('fall'), v1 = d(t, a);
+  reviseAgreement(t, { difficulty: 'casual', mortal: {one: false, two: false} }, ['one', 'two']);
+  assert.throws(() => intent(t, a, v1, 'one', 'act'), /Wrong decision/);
+  const view = seatView(t, a.id, 'one');
+  assert.equal(view.mortality, false);
+  assert.equal(view.threshold, 2);
+  intent(t, a, view.offerVersion, 'one', 'act');
+  assert.equal(settle(t, a.id, noRoll)?.code, 'lost');
+  assert(t.alive.one);
+}
+{
+  const trial = { ...ref, runId: 'apart' };
+  await createTable(trial, setup);
+  const morning = await openDecision(trial, gate('fall'), 0);
+  const evening = await openDecision(trial, { ...gate('finish', {
+    lead: 'two', victory: true, certain: 'won',
+  }), at: 21 }, (await readTable(trial)).version);
+  assert.equal(await actOnOffer(trial, 'finish', evening, 'two', 'act'), 'locked');
+  assert.equal((await readDecisionForSeat(trial, 'finish', 'two')).waitingForEarlier, true);
+  assert.equal((await readTable(trial)).end, null);
+  await actOnOffer(trial, 'fall', morning, 'one', 'act');
+  const final = await readTable(trial);
+  assert.deepEqual(final.alive, { one: false, two: true });
+  assert.equal(final.end, 'won');
+  assert.equal((await readDecisionForSeat(trial, 'finish', 'two')).waitingForEarlier, false);
+}
+{
+  const t = lab(), a = gate('fall'), v1 = d(t, a);
+  intent(t, a, v1, 'one', 'act');
+  reviseAgreement(t, { difficulty: 'casual', mortal: {one: false, two: false} }, ['one', 'two']);
+  settle(t, a.id, noRoll);
+  assert.equal(t.alive.one, false);
+}
 // Delayed prose, untrusted prose and pause must never mutate adjudication. This is a simulated provider.
 const api = { baseUrl: 'http://test.invalid/v1', model: 'synthetic' };
 const original = globalThis.fetch;
@@ -272,12 +330,34 @@ try {
   await assert.rejects(performForSeat(ref, 'gift', 'one', api), /paused or superseded/);
   globalThis.fetch = async () =>
     Response.json({ choices: [{ message: { content: '故意不实的正文：两人都已出局。' } }] });
-  await performForSeat(ref, 'gift', 'one', api);
+  const shown = await performForSeat(ref, 'gift', 'one', api);
+  assert.equal(shown.prose, shown.ruling);
+  assert(shown.ruling.includes('不在你手中'));
   const current = await readTable(ref);
   assert.deepEqual(current.alive, { one: true, two: true });
   assert.equal(current.end, null);
   assert.equal(current.turns[0].status, 'settled');
-  await performForSeat(ref, 'gift', 'two', api);
+  assert.equal(current.turns[0].prose.one, shown.ruling);
+  assert(current.turns[0].proseDrafts?.one?.includes('两人都已出局'));
+  // Replay a real old-format cache from IndexedDB, including after reopening the stored asset.
+  current.turns[0].prose.one = '钥匙还在你手中，本局已经结束。';
+  delete current.turns[0].proseDrafts;
+  await DB.saveAsset(current.key, JSON.stringify(current));
+  globalThis.fetch = async () => { throw Error('unexpected provider call'); };
+  assert.deepEqual(await performForSeat(ref, 'gift', 'one', api), shown);
+  assert.deepEqual(await performForSeat(ref, 'gift', 'one', api), shown);
+  assert.equal((await readTable(ref)).turns[0].prose.one, shown.ruling);
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    return Response.json({ choices: [{message: {content: JSON.stringify({
+      echoId: setup.facts[1].id, draft: '一席仍然持有钥匙。'
+    })}}]});
+  };
+  const displays = await Promise.all(Array.from({length: 4}, () => performForSeat(ref, 'gift', 'two', api)));
+  assert.equal(calls, 1);
+  assert(displays.every((p) => p.prose === '此前的见闻：' + setup.facts[1].text && p.ruling.includes('由你保管')));
   assert.equal((await readTable(ref)).turns[0].status, 'performed');
 } finally {
   globalThis.fetch = original;
@@ -320,7 +400,17 @@ try {
     assert.deepEqual(Object.keys(packet).sort(), ['options', 'scene', 'words']);
     return answer({ choice: 'block' });
   };
-  const chosen = await interpretPlayerWords(speechRef, second, '不拿，我拦住对方。', api);
+  const provider = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async (...args) => {
+    requests++;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    return provider(...args);
+  };
+  const [chosen, joined] = await Promise.all([1, 2].map(() =>
+    interpretPlayerWords(speechRef, second, '不拿，我拦住对方。', api)));
+  assert.equal(requests, 1);
+  assert.deepEqual(chosen, joined);
   for (const wrong of [first, { ...second, version: speechVersion + 1 }])
     await assert.rejects(confirmPlayerWords(speechRef, wrong, chosen.id));
   assert.equal((await readTable(speechRef)).turns[0].result, undefined);
@@ -337,6 +427,35 @@ try {
   );
 } finally {
   globalThis.fetch = original;
+}
+// Both seats must reconfirm a partially submitted decision after the stakes change.
+{
+  const trial = { ...ref, runId: 'consent' };
+  await createTable(trial, setup);
+  const version = await openDecision(trial, giving, 0);
+  const address = { id: giving.id, version, seat: 'one' as const };
+  globalThis.fetch = async () => answer({ choice: 'act' });
+  try {
+    const originalDraft = await interpretPlayerWords(trial, address, '我把钥匙递过去。', api);
+    await confirmPlayerWords(trial, address, originalDraft.id);
+    const p = { difficulty: 'casual' as const, mortal: { one: false, two: false } };
+    await changeAgreement(trial, p, ['one', 'two']);
+    const newVersion = (await readDecisionForSeat(trial, giving.id, 'one')).offerVersion;
+    assert(newVersion > version);
+    assert.deepEqual((await readTable(trial)).turns[0].intents, []);
+    await assert.rejects(confirmPlayerWords(trial, address, originalDraft.id), /Wrong decision/);
+    const revised = { ...address, version: newVersion };
+    await assert.rejects(confirmPlayerWords(trial, revised, originalDraft.id), /No actionable/);
+    assert.equal((await readPlayerWords(trial, revised))[0].words, originalDraft.words);
+    await actOnOffer(trial, giving.id, newVersion, 'two', 'act');
+    assert.equal((await readTable(trial)).items[0].holder, 'one');
+    const fresh = await interpretPlayerWords(trial, revised, originalDraft.words, api);
+    assert.notEqual(fresh.id, originalDraft.id);
+    await confirmPlayerWords(trial, revised, fresh.id);
+    assert.equal((await readTable(trial)).items[0].holder, 'two');
+  } finally {
+    globalThis.fetch = original;
+  }
 }
 console.log(
   'Story kernel: adjudication, scope, simultaneous play, consent, disclosure, retry, pause, ending, and difficulty checks passed (synthetic provider).',

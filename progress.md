@@ -7,7 +7,7 @@ opening-table counterexamples with code, real requests and save readback before
 the island pilot. No island wiring, player UI, Life/memory promotion or deployment.
 
 The trusted host in `utils/narrative/tableRuntime.ts` creates a relationship +
-route/branch/run scoped table, publishes an immutable offer, accepts each seat's
+route/branch/run scoped table, publishes a versioned offer, accepts each seat's
 move, and commits the locked ruling before generating any prose. A pre-existing
 danger is bound to a decision ID and cue; a later danger cannot be inserted
 into a decision already offered. Independent decisions may proceed on disjoint
@@ -21,32 +21,35 @@ The pilot stores one small campaign per existing IndexedDB asset with strict
 transaction durability. No separate database, polling, vector search or bulk
 read. This is not a paged 200-scene runtime. Do not send the trusted table to a
 player. Each narrative request uses only the frozen seat packet, in a fresh
-conversation. The caller receives a canonical ruling and a separate literary
-line. An early live sample misread which character had received the key; that
-is why visible ownership and terminal outcomes are rendered from the ruling,
-not recovered from generated wording.
+conversation. The referee's ruling is readable locally, including while the
+provider is offline. The narrator can select an earlier seat-visible observation
+by ID; the runtime quotes the stored wording as history. Free prose is kept as
+a host draft. A fabricated reply or an unverified old prose cache falls back
+to the ruling on player replay.
 
-Reproduce from this checkout:
+Revising the agreement reissues pending offers, retains authored words and
+requires fresh consent from everyone involved. Locked and settled offers keep
+their terms. With a possible ending or death across two open seats, the earlier
+story time resolves first (offer ID breaks ties). A later locked decision waits
+visibly for an earlier pending one and resumes when that seat commits. Ordinary
+disjoint decisions can still progress independently.
 
-- `npm run verify:story-table`: deterministic state/authority counterexamples and production asset operations with a fake IndexedDB.
-- `npm run verify:story-table-browser -- --live`: dedicated local Chrome profile,
-  an actual killed and restarted Chrome process, a disconnected performance,
-  replayed actions, and six stateless Ollama requests (four prose, two speech interpretations) on loopback to
-  `qwen2.5:3b` using invented data. Without `--live` the responder is synthetic.
-  `npm ci` installs playwright-core as a development dependency; `AETHEROS_CHROME` may select a local
-  Chrome binary. Read back `output/story-table/live-readback.json`. The browser
-  profile is disposable; no existing profile or production save is used.
+- `npm run verify:story-table` covers the pure kernel and IndexedDB adapter
+  with a simulated provider. It also runs in `verify:health`.
+- `npm run verify:story-table-browser -- --live` runs isolated Chrome and
+  localhost Ollama (`qwen2.5:3b`); omit `--live` for the fixture. The disposable
+  profile never opens a player's save. Read back `output/story-table/live-readback.json`.
+- `npm run story:try -- --fog` presents the addressed seat's clue and possessions
+  before asking for a move. The token trial remains the default.
 
-Observed on this checkout: all eight opening counterexamples passed on synthetic
-campaigns. Chrome was killed after the model transport failed; the new process
-read the same all-out ruling and a separately persisted die. The live pass
-rendered the transfer and ending for both seats. Only the second seat received
-the private marker. Two additional real requests distinguished blocking from a
-new plan; re-opening the store recovered both original utterances and only the
-explicitly confirmed move. Reversed arrivals
-both blocked the same contested claim; the alternative route avoided the hazard
-and ended in a win without drawing a die. Typecheck, build, narrative/StoryDesk,
-memory promotion, and the existing whole-device backup regression passed.
+The browser regression kills Chrome after an offline performance, reopens the
+same all-out ruling and die, then has the receiving seat actually use the
+transferred key and read back a new performance. The fog clue reaches both the
+seat and its interpreter. Free words to skirt the fog are classified as avoid;
+only confirmation settles them. The tested off-menu proposal remains a plan.
+The provider saw ten HTTP requests: three interpretations, five seat performances
+(including one coalesced concurrent pair), and two independent-tab requests for
+one further performance. Both tabs returned the same persisted result.
 
 Only the exercised commands are ready for independent replay. The island,
 phone performance, long-running save growth, natural two-player storytelling,

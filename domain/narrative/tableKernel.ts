@@ -57,6 +57,7 @@ export type WordDraft = {
   words: string;
   choice: Move | 'new_plan' | 'clarify' | null;
   confirmed: boolean;
+  offerVersion?: number;
 };
 type Intent = { seat: Seat; move: Move };
 type Outcome = {
@@ -85,9 +86,11 @@ type Round = {
   intents: Intent[];
   wordDrafts?: Partial<Record<Seat, WordDraft[]>>;
   status: 'pending' | 'locked' | 'settled' | 'performed' | 'cancelled';
+  waitingForEarlier?: true;
   result?: Outcome;
   packets: Partial<Record<Seat, Packet>>;
   prose: Partial<Record<Seat, string>>;
+  proseDrafts?: Partial<Record<Seat, string>>;
 };
 export type Table = Setup & {
   key: string;
@@ -149,9 +152,25 @@ export function startTable(ref: TableRef, setup: Setup): Table {
 export function reviseAgreement(t: Table, p: Profile, assents: readonly Seat[]) {
   check(!t.end && seats.every((s) => assents.includes(s)), 'Both seats must agree');
   validateProfile(p);
+  if (p.difficulty === t.profile.difficulty && seats.every((s) => p.mortal[s] === t.profile.mortal[s]))
+    return;
   t.profile = structuredClone(p);
   t.profileVersion++;
   t.version++;
+  refreshPendingTerms(t);
+}
+// Also refresh pending decisions loaded from saves written before agreement revisions invalidated offers.
+export function refreshPendingTerms(t: Table) {
+  for (const r of t.turns) {
+    if (r.status !== 'pending' || r.profileVersion === t.profileVersion) continue;
+    for (const drafts of Object.values(r.wordDrafts ?? {}))
+      for (const draft of drafts) draft.offerVersion ??= r.version;
+    r.version = ++t.version;
+    r.profileVersion = t.profileVersion;
+    r.mortal = { ...t.profile.mortal };
+    r.threshold = thresholds[t.profile.difficulty];
+    r.intents = [];
+  }
 }
 export function pauseTable(t: Table, pause: boolean) {
   if (t.paused !== pause) {
@@ -271,6 +290,9 @@ export function seatView(t: Table, id: string, s: Seat) {
     at: r.offer.at,
     title: r.offer.title,
     ownIntent: r.intents.find((i) => i.seat === s)?.move,
+    ruling: r.packets[s]?.ruling,
+    status: r.status,
+    waitingForEarlier: !!r.waitingForEarlier,
     cue: h?.cue,
     threshold: r.threshold,
     mortality: r.mortal[s],
@@ -320,11 +342,37 @@ export function rollD6() {
   return (a[0] % 6) + 1;
 }
 // Invoked in its own durable transaction, AFTER the locked intents, never from narrator output.
-export function settle(t: Table, id: string, roll = rollD6): Outcome {
+export function settle(t: Table, id: string, roll = rollD6): Outcome | undefined {
   const r = findRound(t, id);
-  if (r.result) return r.result;
+  if (r.result || r.status === 'cancelled') return r.result;
   active(t);
   check(r.status === 'locked', 'Waiting for designated seat');
+  // Each seat has at most one open decision, so there can be only one independent peer.
+  const peer = t.turns.find((x) => x !== r && unfinished(x));
+  const mayEndOrKill = (x: Round) => {
+    const rule = x.offer.rule;
+    if (rule.kind !== 'challenge' || x.intents.some((i) =>
+      i.seat === rule.lead ? i.move !== 'act' : i.move === 'block')) return false;
+    const hazard = danger(t, x.offer.id);
+    return (!hazard && rule.victory && rule.certain !== 'lost') ||
+      (hazard?.consequence === 'death' && x.required.some((s) => x.mortal[s]));
+  };
+  if (!peer || (peer.status === 'pending' && !mayEndOrKill(r) && !mayEndOrKill(peer)))
+    return settleLocked(t, r, roll);
+  const peerFirst = peer.offer.at < r.offer.at ||
+    (peer.offer.at === r.offer.at && peer.offer.id < r.offer.id);
+  const [first, second] = peerFirst ? [peer, r] : [r, peer];
+  if (first.status === 'locked') {
+    settleLocked(t, first, roll);
+    if (second.status === 'locked') settleLocked(t, second, roll);
+  } else if (!r.waitingForEarlier) {
+    r.waitingForEarlier = true;
+    t.version++;
+  }
+  return r.result;
+}
+function settleLocked(t: Table, r: Round, roll: () => number): Outcome {
+  const id = r.offer.id;
   const rule = r.offer.rule,
     choice = (s: Seat) => r.intents.find((i) => i.seat === s)?.move;
   const out: Outcome = { code: 'passed', changed: [] };
@@ -374,7 +422,13 @@ export function settle(t: Table, id: string, roll = rollD6): Outcome {
     }
   }
   for (const s of r.required) t.times[s] = r.offer.at;
-  if (t.end) for (const x of t.turns) if (x !== r && unfinished(x)) x.status = 'cancelled';
+  if (t.end) for (const x of t.turns) {
+    if (x !== r && unfinished(x)) {
+      delete x.waitingForEarlier;
+      x.status = 'cancelled';
+    }
+  }
+  delete r.waitingForEarlier;
   r.result = out;
   r.status = 'settled';
   t.version++;

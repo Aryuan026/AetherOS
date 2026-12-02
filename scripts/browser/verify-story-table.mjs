@@ -65,11 +65,10 @@ const server = http.createServer(async (req, res) => {
             choices: [
               {
                 message: {
-                  content: request.response_format
-                    ? JSON.stringify({
-                        choice: packet.words === '我不拿令牌，我要拦住他。' ? 'block' : 'new_plan',
-                      })
-                    : '模拟演出；不计真实模型。',
+                  content: JSON.stringify('words' in packet
+                    ? { choice: packet.words.includes('绕开') ? 'avoid'
+                        : packet.words.includes('拦住') ? 'block' : 'new_plan' }
+                    : { echoId: packet.memories[0]?.id, draft: '站台静了下来。' }),
                 },
               },
             ],
@@ -192,18 +191,35 @@ async function tokenDecision() {
   await run('actOnOffer', trial, 'last', version, 'one', 'act'); // synthetic peer, never a real person's seat
   return { trial, d };
 }
+async function fogDecision() {
+  const trial = { ...ref, runId: 'alternate' };
+  await run('createTable', trial, setup);
+  const version = await run('openDecision', trial, {
+    id: 'fog', at: 1, title: '看清界线',
+    rule: { kind: 'challenge', lead: 'one', together: false, victory: false },
+  }, 0);
+  return { trial, d: { id: 'fog', version, seat: 'one' } };
+}
 async function tryWords() {
   await launch();
-  const { trial, d } = await tokenDecision();
+  const args = process.argv.slice(3);
+  const fog = args[0] === '--fog';
+  if (fog) args.shift();
+  const { trial, d } = fog ? await fogDecision() : await tokenDecision();
   const tty = process.stdin.isTTY && process.stdout.isTTY;
   const input = tty ? createInterface({ input: process.stdin, output: process.stdout }) : null;
   try {
-    console.log('本地临时试桌。石门即将关闭，只剩一枚令牌。你是第二席；另一席是固定测试样本。');
-    const words = process.argv.slice(3).join(' ') || (await input?.question('你打算怎么做？ '));
+    const scene = await run('readDecisionForSeat', trial, d.id, d.seat);
+    console.log(['本地临时试桌。你是第' + (d.seat === 'one' ? '一' : '二') + '席，另一席为固定样本。', scene.title,
+      ...scene.facts.map((f) => f.text), scene.cue, '持有物品：' + (scene.holdings.join('、') || '无'),
+      '故事时间：' + scene.at + '，难度门槛：' + scene.threshold + '，' +
+        (scene.mortality ? '本席角色可能死亡。' : '本席角色免于死亡。')].filter(Boolean).join('\n'));
+    const words = args.join(' ') || (await input?.question('你打算怎么做？ '));
     if (!words) throw new Error('Please pass player words or run in a terminal');
     const draft = await run('interpretPlayerWords', trial, d, words, api);
     const meaning = {
-      act: '自己争取令牌',
+      act: fog ? '按眼前的办法尝试' : '自己争取令牌',
+      avoid: '避开危险',
       withdraw: '不参加',
       block: '阻止对方争取令牌',
       clarify: '需要再说清一点',
@@ -217,8 +233,14 @@ async function tryWords() {
       return;
     }
     await run('confirmPlayerWords', trial, d, draft.id);
+    const { ruling, waitingForEarlier } = await run('readDecisionForSeat', trial, d.id, d.seat);
+    if (!ruling) {
+      console.log(waitingForEarlier ? '已锁定，等待较早的行动结算。' : '行动已提交，等待另一席。');
+      return;
+    }
+    console.log(ruling);
     const shown = await run('performForSeat', trial, d.id, d.seat, api);
-    console.log(shown.ruling + '\n' + shown.prose);
+    if (shown.prose !== ruling) console.log(shown.prose);
   } finally {
     input?.close();
   }
@@ -273,6 +295,7 @@ async function verify() {
   assert.equal(verdict.turns[0].status, 'settled');
   await ctx.setOffline(true);
   await assert.rejects(run('performForSeat', fatal, 'fog', 'one', api));
+  assert.equal((await run('readDecisionForSeat', fatal, 'fog', 'one')).ruling, verdict.turns[0].packets.one.ruling);
   assert.equal(calls.length, 0);
   await stop();
   await launch(); // a new OS process and new page, same disk profile, no copied conversation
@@ -290,7 +313,10 @@ async function verify() {
     rule: { kind: 'challenge', lead: 'one', together: false, victory: false, requiresItem: '黄铜钥匙' },
   };
   await assert.rejects(run('openDecision', ref, unlock, carried.version), /not held/);
-  await run('openDecision', ref, { ...unlock, rule: { ...unlock.rule, lead: 'two' } }, carried.version);
+  const keyVersion = await run('openDecision', ref, {
+    ...unlock, rule: { ...unlock.rule, lead: 'two', certain: 'won' },
+  }, carried.version);
+  await run('actOnOffer', ref, 'unlock', keyVersion, 'two', 'act');
   const performances = [];
   for (const seat of ['one', 'two'])
     performances.push(await run('performForSeat', ref, 'gift', seat, api));
@@ -326,6 +352,15 @@ async function verify() {
     ),
     /finished/,
   );
+  const [usedKey, sameKey] = await Promise.all([1, 2].map(() =>
+    run('performForSeat', ref, 'unlock', 'two', api)));
+  assert.deepEqual(usedKey, sameKey);
+  assert.equal(calls.length, 5);
+  const keyRound = (await run('readTable', ref)).turns[1];
+  assert.equal(keyRound.result.code, 'won');
+  assert.equal(keyRound.status, 'performed');
+  assert.equal(keyRound.prose.two, usedKey.prose);
+  assert(usedKey.ruling.includes('成功'));
   const conflicts = [];
   for (const order of [
     ['one', 'two'],
@@ -352,20 +387,18 @@ async function verify() {
   }
   assert.deepEqual(conflicts[0], conflicts[1]);
   assert.equal(conflicts[0].code, 'blocked');
-  const bypass = { ...ref, runId: 'alternate' };
-  await run('createTable', bypass, setup);
-  const avoided = await run(
-    'openDecision',
-    bypass,
-    {
-      id: 'fog',
-      at: 1,
-      title: '看清界线',
-      rule: { kind: 'challenge', lead: 'one', together: false, victory: false },
-    },
-    0,
-  );
-  await run('actOnOffer', bypass, 'fog', avoided, 'one', 'avoid');
+  const { trial: bypass, d: avoidDecision } = await fogDecision();
+  const view = await run('readDecisionForSeat', bypass, 'fog', 'one');
+  assert.equal(view.cue, setup.hazards[0].cue);
+  assert.deepEqual(view.holdings, ['黄铜钥匙']);
+  assert(!JSON.stringify(view).includes(secret) && !('consequence' in view));
+  assert.equal(view.offerVersion, avoidDecision.version);
+  const evade = await run('interpretPlayerWords', bypass, avoidDecision,
+    '白雾都漫过线了。我绕开这片雾，从安全的那一边走。', api);
+  assert.deepEqual(calls.at(-1).packet.scene, JSON.parse(JSON.stringify(view)));
+  assert.equal(evade.choice, 'avoid');
+  assert.equal((await run('readTable', bypass)).turns[0].status, 'pending');
+  await run('confirmPlayerWords', bypass, avoidDecision, evade.id);
   const safe = await run('readTable', bypass);
   assert.equal(safe.turns[0].result.code, 'avoided');
   assert(safe.alive.one);
@@ -421,17 +454,43 @@ async function verify() {
       [proposal.words, true],
     ],
   );
-  assert.equal(calls.length, 6);
-  for (const { packet } of calls.slice(4))
+  assert.equal(calls.length, 8);
+  assert.deepEqual(await run('performForSeat', ref, 'unlock', 'two', api), usedKey);
+  assert.equal(calls.length, 8);
+  for (const { packet } of calls.filter((x) => 'words' in x.packet))
     assert.deepEqual(Object.keys(packet).sort(), ['options', 'scene', 'words']);
   assert.deepEqual(errors, []);
+  // Two tabs have independent in-flight maps but share IndexedDB. Hold the first transport
+  // until the second tab commits, then count both real HTTP requests at the provider.
+  const peer = await page.context().newPage();
+  await peer.goto(origin);
+  const arrived = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/v1/chat/completions', async (route) => {
+    arrived.resolve();
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  const beforeTabs = calls.length;
+  const inFirstTab = run('performForSeat', chance, 'cross', 'one', api);
+  await Promise.race([arrived.promise, inFirstTab.then(() => { throw Error('Expected a provider request'); })]);
+  let inPeerTab;
+  try {
+    inPeerTab = await peer.evaluate(({chance, api}) =>
+      window.storyTable.performForSeat(chance, 'cross', 'one', api), {chance, api});
+  } finally { release.resolve(); }
+  assert.deepEqual(await inFirstTab, inPeerTab);
+  assert.equal(calls.length - beforeTabs, 2);
+  await peer.close();
   const report = {
     provider: live ? 'local Ollama' : 'fixture',
     model: live ? model : undefined,
     processKilled: true,
     persistedDie: rolled.die,
     reverseArrival: conflicts.map((o) => o.code),
-    avoidedHazard: safe.turns[0].result.code,
+    avoidedHazard: { cue: view.cue, interpreted: evade.choice, ruling: safe.turns[0].result.code },
+    keyAfterRestart: usedKey,
+    providerCalls: calls.length,
+    simultaneousRequests: { sameTabKeyPerformances: 1, separateTabPerformances: calls.length - beforeTabs },
     earlyEnding: early.end,
     duplicateTransfers: 0,
     verdictBefore: verdict.turns[0].status,
@@ -443,7 +502,8 @@ async function verify() {
       settled: 'blocked',
       retainedAfterRestart: originals.length,
     },
-    requests: calls.slice(0, 4).map(({ packet, reply }) => ({
+    requests: calls.slice(0, 4).map(({ packet, reply }, i) => ({
+      shown: performances[i],
       seat: packet.seat,
       ruling: packet.ruling,
       condition: packet.condition,
