@@ -35,6 +35,7 @@
     "verify:conversation-continuity": "tsx scripts/verify-conversation-continuity.ts",
     "verify:chat-header-status": "tsx scripts/verify-chat-header-status.ts",
     "verify:date-presentation": "tsx scripts/verify-date-presentation.ts",
+    "verify:date-overnight-browser": "node scripts/browser/verify-overnight-date.mjs",
     "verify:chat-live-state": "tsx scripts/verify-character-live-state.ts && tsx scripts/verify-character-chat-appearance.ts",
     "verify:social-scope": "tsx scripts/verify-social-scope.ts",
     "verify:social-news-policy": "tsx scripts/verify-social-news-policy.ts",
