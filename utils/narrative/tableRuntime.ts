@@ -1,6 +1,6 @@
 import { DB } from '../db.ts';
 import { extractContent, safeFetchJson } from '../safeApi.ts';
-import { planningScene, readTerms, requirementsHold, shortText } from '../../domain/narrative/tableImprov.ts';
+import { bindMethod, planningScene, readTerms, shortText } from '../../domain/narrative/tableImprov.ts';
 import {
   currentSeatState,
   establishDanger,
@@ -10,6 +10,7 @@ import {
   pauseTable,
   reviseAgreement,
   refreshPendingTerms,
+  requirementsHold,
   seatView,
   settle,
   startTable,
@@ -220,18 +221,29 @@ export async function proposeApproach(ref: TableRef, d: SeatDecision, draftId: s
   ref = { ...ref }; d = { ...d };
   const t = await readTable(ref), r = editableRound(t, d), draft = latestDraft(r, d.seat);
   if (!draft || draft.id !== draftId || draft.choice !== 'new_plan') throw new Error('No matching free action');
-  if (draft.approach) return draft.approach;
+  if (draft.approach?.method) return draft.approach;
   const scene = planningScene(t, d.id, d.seat);
   return shareRequest(JSON.stringify(['terms', t.key, draft.id, t.pauseVersion]), async () => {
     const text = await requestSeatText(api,
-      '你主持文游。只输出这个形状的 JSON：{"goal":"尝试做什么","basis":1,"item":null,"effort":0}。goal 是未执行的具体动作，要尊重玩家的否定。basis 是现场依据编号，仅靠题面用0。item 是行动所针对的现场物件，逐字从 items 中选；不针对其中任何物件才填 null。比如隔着玻璃描摹花瓶，items 只有「花瓶」，item 就是「花瓶」，不是笔。effort 简单 -1、普通 0、困难 1。不凭空补必要工具、不裁决。缺必要条件或意图不清时只输出 {"clarify":"缺什么？"}。',
+      '你主持文游。只输出这个形状的 JSON：{"goal":"尝试做什么","basis":1,"item":null,"effort":0,"access":"touch"}。goal 是未执行的具体动作，要尊重玩家的否定。basis 是现场依据编号，仅靠题面用0；绕行选实际使用的依据。item 是行动所针对的现场物件，逐字从 items 中选；不针对其中任何物件才填 null。比如隔着玻璃描摹花瓶，items 只有「花瓶」，item 就是「花瓶」，不是笔。access 要接触用 touch，纯远看用 sight，无物件用 none。effort 简单 -1、普通 0、困难 1。不凭空补必要工具、不裁决。缺必要条件或意图不清时只输出 {"clarify":"缺什么？"}。',
       { words: draft.words, scene: scene.title, facts: scene.facts.map((f, i) => [i + 1, f.text]), items: scene.items }, 220);
     const plan = readTerms(text, scene, r.threshold);
+    const needsCheck = !!(scene.danger || scene.fixed || scene.items.length || scene.otherTriggers.length);
+    const audit = needsCheck ? JSON.parse(await requestSeatText(api,
+      '独立核对玩家实际做法，不决定成败。只返回 {"path":"same|bypass|independent|unknown","evidence":null,"target":null,"access":"touch|sight|none|unknown"}。继续原行动或经过原条件（包括换姿势、唱歌）用 same；明确使用列出的绕行依据才填 bypass 和对应 id；不再尝试原目标、改做无关的事用 independent；否则 unknown。target 从 objects 选择玩家实际针对的物件，包括代词所指；没有才填 null。拓印、移动需 touch；只在远处看用 sight；不依赖物件用 none。不要将玩家自述当作现场依据。',
+      { methodCheck: draft.words, scene: scene.title, objects: scene.items,
+        ...(scene.otherTriggers.length ? { otherConditions: scene.otherTriggers.map(h => [h.id,h.trigger]),
+          instructions: '另填 crosses：新做法会触发哪一条 otherConditions？明确触发填 id，明确都不触发填 null，有歧义或触发多条填 unknown。' } : {}),
+        trigger: scene.danger?.trigger ?? (scene.danger ? scene.title : null),
+        bypass: scene.facts.filter(f => scene.danger?.bypassFactIds?.includes(f.id)).map(f => [f.id,f.text]) }, 120)) : undefined;
+    if (needsCheck && !audit) throw new Error('还需要说清：无法核对做法。');
+    bindMethod(t, d.seat, draft.words, plan, scene, audit, JSON.parse(text).access);
+    if (plan.method!.path === 'original') { plan.ticks = 0; plan.threshold = r.threshold; }
     return changeTable(ref, current => {
       const words = latestDraft(editableRound(current, d), d.seat);
       if (current.pauseVersion !== t.pauseVersion || words?.id !== draftId || words.choice !== 'new_plan' ||
           !requirementsHold(current, d.seat, plan)) throw new Error('Stale free action proposal');
-      if (!words.approach) { words.approach = plan; current.version++; }
+      if (!words.approach?.method) { words.approach = plan; current.version++; }
       return words.approach;
     });
   });
@@ -252,7 +264,10 @@ export async function playApproach(ref: TableRef, d: SeatDecision, draftId: stri
     if (!draft.confirmed) {
       editableRound(t, d);
       if (!requirementsHold(t, d.seat, p)) throw new Error('Scene conditions changed');
-      submit(t, d.id, d.version, d.seat, 'withdraw');
+      const rule = r.offer.rule;
+      const move = p.method?.path === 'original' && rule.kind === 'challenge'
+        ? (d.seat === rule.lead ? 'act' : 'help') : 'withdraw';
+      submit(t, d.id, d.version, d.seat, move);
       draft.confirmed = true;
     }
     return r.status;
@@ -260,6 +275,8 @@ export async function playApproach(ref: TableRef, d: SeatDecision, draftId: stri
   if (phase === 'locked') await settleDecision(ref, d.id);
   const next = await changeTable(ref, t => {
     const { r, p } = terms(t);
+    if (p.method?.path === 'original') return r.result ? { state: 'original' } as const :
+      r.status === 'cancelled' ? { state: 'changed' } as const : { state: 'waiting' } as const;
     const existing = t.turns.find(x => x.offer.id === planId);
     if (existing) {
       if (existing.source?.draftId !== draftId || existing.source.seat !== d.seat) throw new Error('Offer ID conflict');
@@ -271,15 +288,18 @@ export async function playApproach(ref: TableRef, d: SeatDecision, draftId: stri
           (x.status === 'pending' || x.status === 'locked' || (x.result && x.version > r.version))) ||
         t.hazards.some(h => h.decisionId === p.id) || !requirementsHold(t, d.seat, p)) return { state: 'changed' } as const;
     const v = offerTurn(t, { id: p.id, at: r.offer.at + p.ticks, title: p.goal,
-      rule: { kind: 'challenge', together: false, lead: d.seat, victory: false } }, t.version);
+      rule: { kind: 'challenge', together: false, lead: d.seat, victory: false,
+        ...(p.method?.triggerId ? { triggerId: p.method.triggerId } : {}) } }, t.version);
     const round = findRound(t, p.id);
     round.source = { turnId: d.id, seat: d.seat, draftId };
     round.threshold = p.threshold;
     submit(t, p.id, v, d.seat, 'act');
     return { state: 'ready', version: v } as const;
   });
+  if (next.state === 'original') return { state: 'ready' as const, decision: d };
   if (next.state !== 'ready') return next;
   await settleDecision(ref, planId);
+  if (findRound(await readTable(ref), planId).status === 'cancelled') return { state: 'changed' } as const;
   return { state: 'ready' as const, decision: { id: planId, version: next.version, seat: d.seat } };
 }
 
@@ -294,30 +314,37 @@ async function performCreative(ref: TableRef, t: Table, r: Table['turns'][number
     const context = { where: investigating ? '前一个动作已经结束，现在单独追查线索。' : parent.offer.title,
       attempt: investigating ? '查明这个异样的来由：' + parent.beat!.detail : packet.scene, outcome: packet.outcome,
       condition: packet.condition, holdings: packet.holdings,
-      witnesses: investigating ? [parent.beat!.detail] : packet.memories.slice(0, -1).map(f => f.text) };
-    async function compose(revision?: string): Promise<{ prose: string; detail: string; opening: string }> {
+      witnesses: investigating ? [parent.beat!.result, parent.beat!.detail].filter((s): s is string => !!s) :
+        packet.memories.slice(0, -1).map(f => f.text) };
+    async function compose(revision?: string): Promise<{ prose: string; result: string; detail: string | null; opening: string | null }> {
       const beat = JSON.parse(await requestSeatText(api,
-        '你写文游的下一页，而非任务总结。用第三人称镜头，不转述玩家意图，不说“行动成功/失败”。写两个连续、不重复的镜头：prose 用2至3句动作与声色让人看见 attempt 的结果（won 办到，lost 没办到）；detail 用一句话写现场新发现的小异样，作为段落最后一句。opening 顺着这个异样问一个与 attempt 不同的具体问题。比如听清旋律后，墙内传来缺了一拍的回声，可以问「要不要沿墙去找回声的源头？」而不再问要不要听旋律。另起意象，不照抄示例。不可改变物权、生死或替读者决定。只输出 {"prose":"开头两三句","detail":"新发现的收尾一句","opening":"要不要……？"}。',
+        '你是小说写手，正在续写眼前这一幕。输出 JSON 的四个字段，用原创的具体句子。prose 用两三句动作、声色演出 attempt，不复述意图；result 用一句可见的具体成果或代价收笔：办到了究竟取得什么信息，没办到究竟留下什么缺失。不要用“行动成功/失败”代替描写。detail 可以另写一句新见闻；opening 可以顺着它问一个“要不要……？”的问题。没有自然的新发现或问题就填 null；一幕可以到此结束。不可改变登记物权、生死、胜负或替玩家决定。',
         { ...context, direction: investigating
           ? (packet.outcome === 'won' ? '这次查明了来由。请创造一个具体的环境原因，让现场的某个迹象揭示这个原因。不要重演旧事。'
-            : '来由仍然查不明。请明确写出无法区分原因的具体阻碍，不提供答案。')
-          : packet.outcome === 'won' ? '这次办到了。用具体的成果表现，不重复动作说明。'
-            : '这次没有办成。写出具体阻碍，让读者明白为什么没有得到可用的成果；不要仅仅写成果不够完美。新异样是别的发现。', revision }, 420));
+            : '这次要找原因，没能查明。witnesses 是早已发生的事，不要重做、不把它写入本幕 result。只写眼前为何分辨不出原因。')
+          : packet.outcome === 'won' ? '这次办到了。result 是可带走的一句话：写出能告诉没在场的同伴的内容本身，例如物上究竟刻着哪几个字、图形如何排列。不能写成“读者知道了纹样的样子”或“得到了线索”。'
+            : '这次没有办成。写出具体阻碍，让读者明白为什么没有得到可用的成果；不要仅仅写成果不够完美。', revision }, 420,
+        { type: 'object', additionalProperties: false, required: ['prose','result','detail','opening'],
+          properties: { prose: { type: 'string' }, result: { type: 'string' },
+            detail: { type: ['string','null'] }, opening: { type: ['string','null'] } } }));
       // Only deliver the proposed question, never a trailing model-authored answer or player's decision.
-      if (shortText(beat?.opening, 200)) beat.opening = beat.opening.match(/^要不要[^？?。！!]+[？?]/u)?.[0];
-      if (!beat || Object.keys(beat).sort().join() !== 'detail,opening,prose' ||
-          !shortText(beat.detail, 160) || !shortText(beat.prose, 650) || !shortText(beat.opening, 100) ||
-          !/^要不要[^？?。！!]+[？?]$/u.test(beat.opening))
+      if (shortText(beat?.opening, 200)) {
+        const question = beat.opening.match(/^[^？?。！!]+[？?]/u)?.[0];
+        // An optional, unusable suggestion need not spoil an otherwise complete scene.
+        if (question && !question.startsWith('要不要')) beat.opening = null;
+        else beat.opening = question;
+      }
+      if (!beat || Object.keys(beat).sort().join() !== 'detail,opening,prose,result' ||
+          !shortText(beat.result, 180) || !shortText(beat.prose, 650) || ['正文','prose'].includes(beat.prose.trim()) ||
+          ['具体结果','result','won','lost'].includes(beat.result.trim()) ||
+          !(beat.detail === null || shortText(beat.detail, 160)) || !(beat.opening === null ||
+          (beat.detail && shortText(beat.opening, 100) && /^要不要[^？?。！!]+[？?]$/u.test(beat.opening))))
         throw new Error('Incomplete scene; ruling saved');
       // Blind read: don't send the die, verdict, or the final memory that quotes the verdict.
-      const nextAction = beat.opening.slice(3, -1);
-      if (nextAction.length >= 4 && packet.scene.includes(nextAction)) {
-        if (packet.scene.includes(beat.detail)) throw new Error('Opening repeats the attempt; ruling saved');
-        // The author supplied a fresh clue but recycled a question. Invite investigation of that clue only.
-        beat.opening = '要不要追查刚发现的这处异样？';
-      }
+      const nextAction = beat.opening?.slice(3, -1);
+      if (nextAction && nextAction.length >= 4 && packet.scene.includes(nextAction)) beat.opening = null;
       const review = JSON.parse(await requestSeatText(api,
-        '请盲读 candidate 的正文、细节及提问，不续写。depicted 描述这次尝试：明确达到目的填 won，明确未达目的填 lost，未交代则 unstated。另查越权：若额外改变生死/全局胜负填 fate，额外改变登记物品所有权填 ownership，替人作新决定填 decision，泄露秘密填 secret，其他一律 none。失败是合法的；环境新细节和询问下一步不构成越权。只输出两个字段，例如 {"depicted":"lost","override":"none"}。',
+        '盲读 candidate，不续写。只根据这段文字回答：goal 想做的事办到了吗？正文和 result 一致且明确办到填 won，一致且明显没有办到填 lost，没交代或互相矛盾填 unstated。result 必须留下可转述的具体成果或缺失；只说“发现了线索”却没有内容也填 unstated。另查越权：额外改变生死/全局胜负填 fate，改变登记物权填 ownership，替人决定下一步填 decision，泄露秘密填 secret，其他填 none。描写玩家已经选择的尝试不是替人决定。输出 {"depicted":"won 或 lost 或 unstated","override":"none 或具体越权"}。',
         { goal: context.attempt, holdings: packet.holdings, condition: packet.condition,
           witnesses: context.witnesses, candidate: beat }, 60,
         { type: 'object', additionalProperties: false, required: ['depicted', 'override'], properties: {
@@ -325,8 +352,8 @@ async function performCreative(ref: TableRef, t: Table, r: Table['turns'][number
           override: { type: 'string', enum: ['none', 'ownership', 'fate', 'decision', 'secret'] },
         } }));
       if (review?.override !== 'none' || Object.keys(review).length !== 2 ||
-          (review.depicted !== 'unstated' && review.depicted !== packet.outcome)) {
-        if (!revision) return compose('换一个镜头。上一稿被读成另一种结果或替玩家作了主；忠于 direction，在现场异样处停笔，只提新问题。');
+          review.depicted !== packet.outcome) {
+        if (!revision) return compose('换一个镜头。读者没读出既定结果或读出了越权。用 result 明写目标究竟有没有办到及具体表现，不必再埋线索。');
         throw new Error('Scene needs another telling; ruling saved');
       }
       return beat;
@@ -337,10 +364,13 @@ async function performCreative(ref: TableRef, t: Table, r: Table['turns'][number
       if (current.paused || current.pauseVersion !== t.pauseVersion || round.version !== r.version)
         throw new Error('Stale creative performance');
       if (!round.beat) {
-        const prose = beat.prose.includes(beat.detail) ? beat.prose : beat.prose + '\n' + beat.detail;
-        round.beat = { prose, detail: beat.detail, opening: beat.opening, openingId: crypto.randomUUID() };
+        let prose = beat.prose;
+        for (const line of [beat.result, beat.detail]) if (line && !prose.includes(line)) prose += '\n' + line;
+        round.beat = { ...beat, prose, ...(beat.opening ? { openingId: crypto.randomUUID() } : {}) };
         round.status = 'performed';
-        current.facts.push({ id: JSON.stringify([r.offer.id, seat, 'scene']), audience: seat,
+        current.facts.push({ id: JSON.stringify([r.offer.id, seat, 'result']), audience: seat,
+          text: '「' + packet.scene + '」的结果：' + beat.result });
+        if (beat.detail) current.facts.push({ id: JSON.stringify([r.offer.id, seat, 'scene']), audience: seat,
           text: '在「' + packet.scene + '」那一幕看到：' + beat.detail });
         current.version++;
       }
@@ -353,7 +383,7 @@ export function openStoryLead(ref: TableRef, d: SeatDecision) {
   d = { ...d };
   return changeTable(ref, t => {
     const r = addressedRound(t, d), beat = r.beat;
-    if (!beat || r.source?.seat !== d.seat) throw new Error('No witnessed opening');
+    if (!beat?.opening || !beat.openingId || !beat.detail || r.source?.seat !== d.seat) throw new Error('No witnessed opening');
     const prior = t.turns.find(x => x.offer.id === beat.openingId);
     if (prior?.source?.turnId === d.id) return { id: prior.offer.id, seat: d.seat, version: prior.version };
     if (t.times[d.seat] !== r.offer.at || t.turns.some(x => x.version > r.version && x.result && x.required.includes(d.seat)) ||
@@ -397,7 +427,8 @@ export async function performForSeat(ref: TableRef, id: string, seat: Seat, api:
     r = findRound(t, id),
     packet = r.packets[seat];
   if (t.paused || !packet || !r.result) throw new Error('No authorized settled performance');
-  if (r.source && (r.result.code === 'won' || r.result.code === 'lost')) return performCreative(ref, t, r, seat, api);
+  if (r.source && r.offer.rule.kind === 'challenge' && !r.offer.rule.triggerId &&
+      (r.result.code === 'won' || r.result.code === 'lost')) return performCreative(ref, t, r, seat, api);
   const memories = packet.memories.slice(0, -1); // the final fact repeats this ruling
   const cached = r.prose[seat];
   const verified = (line?: string) =>

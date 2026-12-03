@@ -1,5 +1,11 @@
 # AetherOS Progress
 
+## 2026-12-03 · Free methods must still obey the world (#22)
+
+- Replayed the two review counterexamples on the previous candidate: the singer survived the original deadly crossing, and an omitted item let a rubbing succeed after the other seat acquired it. The IndexedDB regression now checks the original joint ruling, a genuinely witnessed bypass, uncertainty without withdrawal, contact vs. witnessed sight, and a separate established trigger reached from a different offer.
+- A host may give an append-only hazard a physical trigger and pre-existing bypass fact IDs. New offers remember how many hazards existed before players spoke; recasting a move cannot invent a trap retroactively. For old saves an ID-only hazard still protects its original offer; it does not magically acquire a world map. Sight requires a host-established, seat-visible fact that the object remains readable even while held; a past glimpse alone is not such a condition.
+- A decisive scene must survive blind readback as its actual outcome. The same write stores its visible performance, the seat’s concrete result, and any separate observation. No mandatory hook or investigative turn. [Two synthetic, unedited author-run samples and their separate answer key](docs/STORY_IMPROV_BLIND_SAMPLES.md); model quality is for the reviewer to judge.
+
 ## 2026-12-02 · Playing an unlisted approach (stacked on the two-seat kernel)
 
 Original prompt: let the host understand a new method, agree on its conditions, adjudicate once, and tell a scene the player can actually follow. The local text trial is the consumer; no island, phone UI, Life or relationship-memory writes.

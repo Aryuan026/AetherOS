@@ -65,10 +65,11 @@ const server = http.createServer(async (req, res) => {
             choices: [
               {
                 message: {
-                  content: JSON.stringify('candidate' in packet ? { override: 'none', depicted: 'unstated' }
+                  content: JSON.stringify('candidate' in packet ? { override: 'none', depicted: packet.candidate.result.includes('辨不清') ? 'lost' : 'won' }
+                    : 'methodCheck' in packet ? {path:'unknown',access:'touch',target:'令牌',evidence:null}
                     : 'items' in packet ? { goal: '拓下令牌的纹样', basis: 1, item: '令牌', effort: 0 }
                     : 'outcome' in packet && 'attempt' in packet
-                      ? { detail: '石壁上有一道弯月形的刻痕。', prose: '风贴着石壁过去，弯月形的刻痕里积着一线细灰。', opening: '要不要对照石壁上的刻痕？' }
+                      ? { result: packet.outcome === 'lost' ? '灰迹辨不清了。' : '纸面留下了三枚相连的月牙。', detail: packet.attempt.startsWith('查明') ? null : '石壁上有一道弯月形的刻痕。', prose: '风贴着石壁过去，刻痕里积着一线细灰。', opening: packet.attempt.startsWith('查明') ? null : '要不要对照石壁上的刻痕？' }
                     : 'words' in packet
                     ? { choice: packet.words.includes('绕开') ? 'avoid'
                         : packet.words.includes('拦住') ? 'block' : 'new_plan' }
@@ -241,9 +242,12 @@ async function tryWords() {
       const plan = await run('proposeApproach', trial, d, draft.id, api);
       console.log('另一个办法：' + plan.goal + '。依据：' +
         (scene.facts.find(f => f.id === plan.basisId)?.text ?? scene.title) +
-        (plan.item ? ' 需要能接触到' + plan.item + '。' : '') +
-        ' 放弃原行动后才试；花 ' + plan.ticks + ' 格时间，骰到 ' + plan.threshold +
-        ' 或以上成功，失败也耗时，不改变物品归属。');
+        (plan.item ? ({ sight:' 需要看清', hold:' 需要持有', touch:' 需要能接触到' }[plan.method.access] + plan.item + '。') : '') +
+        (plan.method.path === 'original' ? ' 这仍经过原处，按原行动的约定裁决。' :
+         plan.method.cue ? ' 这条路上能察觉：' + plan.method.cue + ' 将花 ' + plan.ticks + ' 格时间，按那里的既有规则裁决。' :
+        ((plan.method.evidence ? ' 绕行依据：' + scene.facts.find(f => f.id === plan.method.evidence)?.text : '') +
+          ' 放弃原行动后才试；花 ' + plan.ticks + ' 格时间，骰到 ' + plan.threshold +
+          ' 或以上成功，失败也耗时，不改变物品归属。')));
       if (!input || (await input.question('输入“执行”才按这个办法尝试：')).trim() !== '执行') return;
       const result = await run('playApproach', trial, d, draft.id, plan.id);
       if (result.state !== 'ready') return console.log(result.state === 'waiting' ? '等另一席自己决定。' : '现场变了，这个办法没有执行。');
@@ -259,7 +263,9 @@ async function tryWords() {
       }
       const shown = await tell(result.decision.id);
       if (!shown) return;
-      console.log(shown.prose + '\n接下来可以：' + shown.opening);
+      console.log(shown.prose);
+      if (!shown.opening) return;
+      console.log('接下来可以：' + shown.opening);
       if ((await input.question('输入“跟进”花一格时间查看这条线索，不会自动取得新物品；回车留在这里：')).trim() !== '跟进') return;
       const lead = await run('openStoryLead', trial, result.decision);
       await run('actOnOffer', trial, lead.id, lead.version, lead.seat, 'act');
@@ -623,7 +629,7 @@ async function verifyImprov() {
   assert.equal(child.result.code, die >= p.threshold ? 'won' : 'lost');
   assert.equal(child.offer.at, 1 + p.ticks);
   const shown = await run('performForSeat', trial, p.id, d.seat, api);
-  assert(shown.prose.length > 12 && shown.prose !== shown.ruling && shown.opening);
+  assert(shown.prose.length > 12 && shown.prose !== shown.ruling);
   assert(!JSON.stringify(calls).includes(secret));
   await stop();
   await launch();
@@ -631,25 +637,31 @@ async function verifyImprov() {
   assert.deepEqual(await run('playApproach', trial, d, draft.id, p.id), result);
   assert.deepEqual(await run('performForSeat', trial, p.id, d.seat, api), shown);
   assert.equal(calls.length, n);
-  const lead = await run('openStoryLead', trial, result.decision);
-  assert.deepEqual(await run('openStoryLead', trial, result.decision), lead);
-  const pending = await run('readDecisionForSeat', trial, lead.id, d.seat);
-  assert.equal(pending.status, 'pending');
   const beat = (await run('readTable', trial)).turns[1].beat;
-  assert(pending.title.includes(beat.detail) && pending.title.includes(shown.opening));
-  assert(shown.prose.includes(beat.detail));
-  assert(pending.facts.some(f => f.text.includes(beat.detail)));
-  await run('actOnOffer', trial, lead.id, lead.version, d.seat, 'act');
-  const continuation = await run('performForSeat', trial, lead.id, d.seat, api);
-  assert(continuation.prose && continuation.opening);
+  assert(beat.result && shown.prose.includes(beat.result));
+  const state = await run('readCurrentSeat', trial, d.seat);
+  assert(state.facts.some(f => f.id === JSON.stringify([p.id,d.seat,'result']) && f.text.includes(beat.result)));
+  let continuation = null;
+  if (shown.opening) {
+    const lead = await run('openStoryLead', trial, result.decision);
+    assert.deepEqual(await run('openStoryLead', trial, result.decision), lead);
+    const pending = await run('readDecisionForSeat', trial, lead.id, d.seat);
+    assert.equal(pending.status, 'pending');
+    assert(pending.title.includes(beat.detail) && pending.title.includes(shown.opening));
+    assert(shown.prose.includes(beat.detail));
+    assert(pending.facts.some(f => f.text.includes(beat.detail)));
+    await run('actOnOffer', trial, lead.id, lead.version, d.seat, 'act');
+    continuation = await run('performForSeat', trial, lead.id, d.seat, api);
+    assert(continuation.prose);
+    assert(calls.some(c => c.packet.attempt?.startsWith('查明') && c.packet.witnesses.includes(beat.result)));
+  } else await assert.rejects(run('openStoryLead', trial, result.decision), /No witnessed/);
   const final = await run('readTable', trial);
-  assert.equal(final.turns.length, 3);
+  assert.equal(final.turns.length, shown.opening ? 3 : 2);
   assert.equal(final.turns[1].result.die, die);
-  assert(final.turns[2].result);
   assert.equal(final.items[0].holder, null);
   assert.deepEqual(errors, []);
   const report = { words, classification: draft.choice, terms: p, die, dieSource: face ? 'fixture' : 'random', outcome: child.result.code,
-    shown, leadOutcome: final.turns[2].result.code, continuation, calls: calls.length, restart: true };
+    shown, leadOutcome: final.turns[2]?.result.code ?? null, continuation, calls: calls.length, restart: true };
   await mkdir('output/story-table', { recursive: true });
   await writeFile('output/story-table/improv-' + (live ? 'live' : 'fixture') + (face ? '-' + face : '') + '.json', JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));

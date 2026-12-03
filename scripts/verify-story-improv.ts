@@ -13,21 +13,24 @@ const setup: Setup = { profile: { difficulty: 'casual', mortal: { one: true, two
 const api = { baseUrl: 'http://fixture.invalid', model: 'fixture' };
 const original = globalThis.fetch;
 let answer: unknown;
+let method: { path: string; access: string; target: string | null; evidence: string | null; crosses?: string | null } =
+  { path: 'unknown', access: 'touch', target: null, evidence: null };
 globalThis.fetch = async (_, opts) => {
   const msg = JSON.parse(String(opts?.body)).messages[1].content;
   assert(!msg.includes('不得递送'));
-  const value = typeof answer === 'function' ? answer(JSON.parse(msg)) : answer;
+  const payload = JSON.parse(msg);
+  const value = 'methodCheck' in payload ? method : typeof answer === 'function' ? answer(payload) : answer;
   return Response.json({ choices: [{ message: { content: JSON.stringify(value) } }] });
 };
 const hostTerms = { goal: '用天线的振动打出节拍', basis: 1, item: '天线', effort: -1 };
-async function start(name: string) {
+async function start(name: string, scene = setup, action = '不用搬动天线，我想借它的振动编一段节拍。') {
   const ref = { ...base, runId: name };
-  await host.createTable(ref, setup);
+  await host.createTable(ref, scene);
   const version = await host.openDecision(ref, { id: 'antenna', title: '谁来保管天线？', at: 3,
     rule: { kind: 'contest', item: '天线', priority: 'one' } }, 0);
   const d = { id: 'antenna', seat: 'two' as const, version };
   answer = { choice: 'new_plan' };
-  const words = await host.interpretPlayerWords(ref, d, '不用搬动天线，我想借它的振动编一段节拍。', api);
+  const words = await host.interpretPlayerWords(ref, d, action, api);
   return { ref, d, words };
 }
 try {
@@ -57,7 +60,7 @@ try {
   assert.equal(result?.code, 'won');
   assert.deepEqual(await host.playApproach(ref, d, words.id, p.id), once);
   const win = await host.readTable(ref);
-  const beat = { detail: '窗沿有一处慢了半拍的回声。', prose: '舱壁轻震，窗沿迟了半拍才回应。', opening: '要不要循着回声走到舷窗边？' };
+  const beat = { result: '三短一长的节拍响彻船舱。', detail: '窗沿有一处慢了半拍的回声。', prose: '她把手指轻轻搭在颤动的金属上。', opening: '要不要循着回声走到舷窗边？' };
   answer = { ...beat, opening: '你已经答应跟过去了。' };
   await assert.rejects(host.performForSeat(ref, p.id, 'two', api), /Incomplete scene/);
   answer = (payload: { candidate?: unknown }) => payload.candidate ? { override: 'ownership', depicted: 'won' } :
@@ -69,6 +72,9 @@ try {
   await assert.rejects(host.performForSeat(ref, p.id, 'two', api), /another telling/);
   assert.deepEqual(await host.readTable(ref), win);
   answer = (payload: { candidate?: unknown }) => payload.candidate ? { override: 'none', depicted: 'unstated' } : beat;
+  await assert.rejects(host.performForSeat(ref, p.id, 'two', api), /another telling/);
+  assert.deepEqual(await host.readTable(ref), win);
+  answer = (payload: { candidate?: unknown }) => payload.candidate ? { override: 'none', depicted: 'won' } : beat;
   const shown = await host.performForSeat(ref, p.id, 'two', api);
   assert(shown.prose.includes(beat.prose) && shown.prose.includes(beat.detail));
   assert.deepEqual(await host.performForSeat(ref, p.id, 'two', api), shown);
@@ -76,16 +82,97 @@ try {
   assert.equal((await host.readTable(ref)).facts.filter(f => f.text.includes(beat.detail)).length, 1);
   const next = await host.openStoryLead(ref, once.decision);
   assert.equal((await host.readDecisionForSeat(ref, next.id, 'two')).ruling, undefined);
-  await host.actOnOffer(ref, next.id, next.version, next.seat, 'withdraw');
-  assert.equal((await host.readTable(ref)).turns[2].result?.code, 'passed');
+  await host.actOnOffer(ref, next.id, next.version, next.seat, 'act');
+  const outcome = (await host.readTable(ref)).turns[2].result!.code;
+  assert.equal((await host.readCurrentSeat(ref,'two')).facts.filter(f => f.id === JSON.stringify([p.id,'two','result'])).length, 1);
+  assert(!JSON.stringify(await host.readCurrentSeat(ref, 'one')).includes(beat.result));
+  answer = (x: { candidate?: unknown; witnesses: string[] }) => {
+    if (x.candidate) return { override: 'none', depicted: outcome };
+    assert(x.witnesses.includes(beat.result) && x.witnesses.includes(beat.detail));
+    return { prose: '她侧耳听了许久。', result: outcome === 'won' ? '声音来自双层舱壳。' : '回声已被风声盖住，辨不出来源。', detail: null, opening: null };
+  };
+  const closed = await host.performForSeat(ref, next.id, 'two', api);
+  assert('opening' in closed && closed.opening === null);
+  await assert.rejects(host.openStoryLead(ref, next), /No witnessed/);
   const other = await start('other-claims');
-  answer = hostTerms;
+  answer = { ...hostTerms, item: null };
   const alt = await host.proposeApproach(other.ref, other.d, other.words.id, api);
+  assert.equal(alt.item, '天线');
   await host.actOnOffer(other.ref, other.d.id, other.d.version, 'one', 'act');
   assert.equal((await host.playApproach(other.ref, other.d, other.words.id, alt.id)).state, 'changed');
   const changed = await host.readTable(other.ref);
   assert.equal(changed.turns.length, 1);
   assert.equal(changed.items[0].holder, 'one');
+  const solo = await start('rain', setup, '我坐下来听雨。');
+  answer = {goal:'听雨', basis:0, item:null, access:'none', effort:0};
+  method = {path:'independent',access:'none',target:null,evidence:null};
+  const noItem = await host.proposeApproach(solo.ref,solo.d,solo.words.id,api);
+  assert.equal(noItem.item,null);
+  await host.actOnOffer(solo.ref,solo.d.id,solo.d.version,'one','act');
+  assert.equal((await host.playApproach(solo.ref,solo.d,solo.words.id,noItem.id)).state,'ready');
+  for (const visible of [false,true]) {
+    const s = structuredClone(setup);
+    s.items[0].sightFactId = 'sight';
+    s.facts.push({ id: 'sight', audience: visible ? 'two' : 'one', text: '透明舱壁两侧始终可以看清天线刻度。' });
+    const watch = await start('watch-' + visible, s, '我从舱窗远看它的刻度。');
+    answer = { ...hostTerms, goal: '远看刻度', item: null, access: 'sight' };
+    method = { path: 'unknown', access: 'sight', target: '天线', evidence: null };
+    if (!visible) { await assert.rejects(host.proposeApproach(watch.ref, watch.d, watch.words.id, api), /看清/); continue; }
+    const wp = await host.proposeApproach(watch.ref, watch.d, watch.words.id, api);
+    await host.actOnOffer(watch.ref, watch.d.id, watch.d.version, 'one','act');
+    assert.equal((await host.playApproach(watch.ref, watch.d, watch.words.id, wp.id)).state,'ready');
+    assert.equal((await host.readTable(watch.ref)).items[0].holder,'one');
+  }
+  for (const path of ['unknown','invented','private','unrelated-basis','same','bypass']) {
+    const ref = { ...base, runId: 'fog-' + path };
+    await host.createTable(ref, { ...setup, items: [], hazards: [{ id: 'threshold', decisionId: 'first-door',
+      trigger: '越过白雾门槛', cue: '白雾在门槛内翻涌。', consequence: 'death', bypassFactIds: ['bridge','hidden'] }],
+      facts: [...setup.facts, { id: 'bridge', text: '干桥在雾线外直达对岸。', audience: 'public' }] });
+    const id = 'another-offer', seat = 'two' as const;
+    const version = await host.openDecision(ref, { id, at: 1, title: '过河',
+      rule: { kind:'challenge', lead: seat, together: true, victory: false, triggerId: 'threshold' } }, 0);
+    const d = { id, version, seat };
+    answer = { choice:'new_plan' };
+    const raw = path === 'same' ? '我唱着歌穿过原来的白雾门槛。' : '我从干桥走，不进雾。';
+    const words = await host.interpretPlayerWords(ref, d, raw, api);
+    answer = { goal: raw, basis: path === 'same' || path === 'unrelated-basis' ? 0 : 1, item:null, effort:-1 };
+    method = { path: path === 'same' || path === 'unknown' ? path : 'bypass', access:'none',target:null,
+      evidence: path === 'invented' ? 'made-up' : path === 'private' ? 'hidden' : 'bridge' };
+    const before = await host.readTable(ref);
+    if (!['same','bypass'].includes(path)) {
+      await assert.rejects(host.proposeApproach(ref,d,words.id,api), /说清/);
+      assert.deepEqual(await host.readTable(ref),before); continue;
+    }
+    const plan = await host.proposeApproach(ref,d,words.id,api);
+    assert.equal((await host.playApproach(ref,d,words.id,plan.id)).state,'waiting');
+    await host.actOnOffer(ref,id,version,'one','withdraw');
+    const final = await host.playApproach(ref,d,words.id,plan.id);
+    assert(final.state === 'ready');
+    assert.deepEqual(await host.playApproach(ref,d,words.id,plan.id),final);
+    const table = await host.readTable(ref);
+    assert.equal(table.alive.two, path !== 'same');
+    assert.equal(table.turns.length,path === 'same' ? 1 : 2);
+    assert.equal(table.turns[0].result?.code,path === 'same' ? 'lost' : 'passed');
+    assert.equal(table.turns[0].result?.die,undefined);
+    assert.equal(final.decision.id,path === 'same' ? id : plan.id);
+  }
+  // An unrelated starting offer can't launder an attempt to enter a different established hazard.
+  const elsewhere = await start('elsewhere', { ...setup, hazards: [{id:'wire',decisionId:'dock',
+    trigger:'碰到外侧电网',cue:'外侧每隔一秒闪一次蓝光。',consequence:'death'}] }, '我去舱外摸电网。');
+  answer = {goal:'碰到外侧电网',basis:0,item:null,effort:0,access:'none'};
+  method = {path:'independent',access:'none',target:null,evidence:null};
+  await assert.rejects(host.proposeApproach(elsewhere.ref,elsewhere.d,elsewhere.words.id,api), /还需要说清/);
+  method.crosses = null;
+  await assert.rejects(host.proposeApproach(elsewhere.ref,elsewhere.d,elsewhere.words.id,api), /既有条件/);
+  method.crosses = 'wire';
+  const exposed = await host.proposeApproach(elsewhere.ref,elsewhere.d,elsewhere.words.id,api);
+  assert.equal(exposed.method?.triggerId,'wire');
+  await host.actOnOffer(elsewhere.ref,elsewhere.d.id,elsewhere.d.version,'one','withdraw');
+  assert.equal((await host.playApproach(elsewhere.ref,elsewhere.d,elsewhere.words.id,exposed.id)).state,'ready');
+  const struck = await host.readTable(elsewhere.ref);
+  assert.equal(struck.turns[1].result?.code,'lost');
+  assert.equal(struck.turns[1].result?.die,undefined);
+  assert.equal(struck.alive.two,false);
 } finally {
   globalThis.fetch = original;
 }
