@@ -18,6 +18,7 @@ const canMergeAssistantText = (message: Message): boolean => (
     && message.type === 'text'
     && message.metadata?.temporalClass !== 'historical'
     && !message.metadata?.source
+    && !message.metadata?.ownWordingSource
     && !message.metadata?.proactiveHint
 );
 

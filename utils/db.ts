@@ -28,6 +28,7 @@ import {
 import { assertWorldbookProjectionDeliveryReceipt } from '../domain/worldbook/projection';
 import { normalizeUserPersonaProfile } from './userPersonaMasks';
 import { archiveLiveMessage } from './dailyArchive/liveSync';
+import { isEarlierQuoteRecallMessage, messageMatchesRelationshipScope, relationshipScopeFromMessage } from './messageContext';
 import {
     archiveDiaryEvidence,
     archiveSocialPostEvidence,
@@ -2169,6 +2170,46 @@ export const DB = {
         };
         request.onerror = () => reject(request.error);
     });
+  },
+
+  // Validate the initiating question and selected source in the same transaction that adds the reply.
+  commitOwnWordingReply: async (question: Message, selection: Message | undefined, metadata: Message['metadata']): Promise<boolean> => {
+    const scope = relationshipScopeFromMessage(question);
+    if (!scope) return false;
+    const db = await openDB();
+    const saved = await new Promise<Message | undefined>((resolve, reject) => {
+      const tx = db.transaction([STORE_CHARACTERS, STORE_MESSAGES], 'readwrite');
+      const store = tx.objectStore(STORE_MESSAGES);
+      const profile = tx.objectStore(STORE_CHARACTERS).get(scope.charId);
+      const sourceRead = selection && store.get(selection.id);
+      const askRead = store.get(question.id);
+      let committed: Message | undefined;
+      // Requests on one transaction complete in queue order.
+      askRead.onsuccess = () => {
+        const char = profile.result as CharacterProfile | undefined;
+        const unchanged = (snapshot: Message, stored?: Message): boolean => !!char && !!stored
+          && stored.role === 'user' && stored.type === 'text'
+          && isEarlierQuoteRecallMessage(stored, scope, char.hideBeforeMessageId)
+          && messageMatchesRelationshipScope(snapshot, scope)
+          && stored.content === snapshot.content && stored.timestamp === snapshot.timestamp
+          && (stored.metadata?.dailyArchiveRevision ?? 1) === (snapshot.metadata?.dailyArchiveRevision ?? 1);
+        if (!unchanged(question, askRead.result)) return;
+        const candidate = sourceRead?.result as Message | undefined;
+        const source = selection && selection.id < question.id && unchanged(selection, candidate) ? candidate : undefined;
+        const reply: Omit<Message, 'id'> = {
+          charId: scope.charId, role: 'assistant', type: 'text', timestamp: Date.now(),
+          content: source ? `你当时说的是：「${source.content}」` : '那句原话我记不准了。你还记得当时提过什么吗？',
+          metadata: { ...metadata, relationshipScope: scope, temporalClass: 'live', ownWordingSource: source
+            ? { messageId: source.id, revision: source.metadata?.dailyArchiveRevision ?? 1 } : undefined },
+        };
+        const write = store.add(reply);
+        write.onsuccess = () => { committed = { ...reply, id: Number(write.result) }; };
+      };
+      tx.oncomplete = () => resolve(committed);
+      tx.onabort = () => reject(tx.error ?? new Error('Chat quote commit aborted'));
+    });
+    await reconcileLiveMessageWithDailyArchive(saved, 'active');
+    return !!saved;
   },
 
   updateMessage: async (id: number, content: string): Promise<void> => {

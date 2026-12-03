@@ -1,6 +1,6 @@
 import type { Message } from '../../types.ts';
 import { originalChatProviderText } from '../../utils/messageContext.ts';
-import { extractExplicitRecallCueTerms } from '../../utils/memoryCore/deliveryProfile';
+import { extractExplicitRecallCueTerms, extractMemorySearchTerms } from '../../utils/memoryCore/deliveryProfile';
 import {
   createHistoryScopeKey,
   validateHistoryScope,
@@ -1039,6 +1039,47 @@ interface QuoteSelectionInput {
    * call, so direct questions and pronoun follow-ups share one parser.
    */
   recentPlayerMessages?: readonly Message[];
+}
+
+// Explicit lookup of the player's own wording, not "what happened next?" or "how should I say it?".
+const OWN_WORDING = /我(?:的|自己|当时|那天|那次|之前|上次|刚才|说过的|说的|发的|问的|那句|那段)*(?:原话|原句)|(?:我(?:当时|那时|之前|上次|刚才|那天)|(?:当时|上次|刚才)我)(?:到底|是|具体)*(?:怎么(?:说|问|写)的|说了什么)/;
+export const asksForOwnWording = (raw: string): boolean => {
+  const query = originalChatProviderText(raw);
+  if (/接着(?:讲|写|编)|续写/.test(query)) return false;
+  return earlierQuoteClauses(query).some(clause => {
+    const match = OWN_WORDING.exec(clause);
+    if (!match || /(?:不用|不要|别)(?:再)?(?:找|查|看|复述|重复|引用)/.test(clause)) return false;
+    const after = clause.slice(match.index + match[0].length).trim();
+    return /^(?:是什么|是哪句|是哪一句|是怎么说的|吗|呢|来着|给我看看)?$/.test(after)
+      && (/怎么|什么/.test(match[0]) || !!after || /找|查|看|想听|复述|重复|记得|引用/.test(clause.slice(0, match.index)));
+  });
+};
+
+export const selectOwnWording = (query: string, rows: readonly Message[]): Message[] => {
+  // Score the topic, not ubiquitous question words such as “原话是什么”.
+  const topic = earlierQuoteClauses(query).map(clause => clause.split(OWN_WORDING, 1)[0]).join(' ')
+    .replace(/想看看|的时候|当时|之前|到底|那次|那天|怎么说的|那句话|还记得|帮我找找|请问/g, ' ');
+  const words = new Set(topic.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+  const terms = extractMemorySearchTerms(topic).filter(term => term.length >= 3 || words.has(term));
+  let best = 0;
+  const matches = new Map<string, Message>();
+  for (const message of rows) {
+    if (message.role !== 'user' || message.type !== 'text') continue;
+    const text = message.content;
+    if (!text.trim() || asksForOwnWording(text)) continue;
+    const lower = text.toLowerCase();
+    const score = terms.reduce((n, term) => lower.includes(term) ? n + term.length : n, 0);
+    if (!score || score < best) continue;
+    if (score > best) { best = score; matches.clear(); }
+    if (!matches.has(text)) matches.set(text, message);
+  }
+  return matches.size <= CHAT_EARLIER_QUOTE_MAX_TURNS && JSON.stringify([...matches.keys()]).length <= CHAT_EARLIER_QUOTE_MAX_CHARS
+    ? [...matches.values()] : [];
+};
+
+export function chosenOwnWording(lines: readonly Message[], choice: unknown): Message | undefined {
+  const index = typeof choice === 'string' ? choice.trim() : '';
+  return /^[1-9]\d*$/.test(index) ? lines[Number(index) - 1] : undefined;
 }
 
 export const selectEarlierConversationQuotes = (input: QuoteSelectionInput): EarlierConversationQuoteSelection => {

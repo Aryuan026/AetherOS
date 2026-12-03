@@ -986,11 +986,12 @@ const MessageItem = React.memo(({
         .trim();
 
     const rawContent = m.content;
+    const literalQuote = !!m.metadata?.ownWordingSource;
 
     // Parse %%BILINGUAL%% for bilingual display (langA = "选" language, langB = "译" language)
-    const bilingualIdx = rawContent.toLowerCase().indexOf('%%bilingual%%');
+    const bilingualIdx = literalQuote ? -1 : rawContent.toLowerCase().indexOf('%%bilingual%%');
     const hasBilingual = bilingualIdx !== -1;
-    const langAContent = hasBilingual ? stripJunk(rawContent.substring(0, bilingualIdx)) : stripJunk(rawContent);
+    const langAContent = literalQuote ? rawContent : stripJunk(hasBilingual ? rawContent.substring(0, bilingualIdx) : rawContent);
     const langBContent = hasBilingual ? stripJunk(rawContent.substring(bilingualIdx + '%%BILINGUAL%%'.length)) : '';
 
     // Display: "选" language by default, "译" language when toggled
@@ -998,7 +999,7 @@ const MessageItem = React.memo(({
     const showTranslateButton = translationEnabled && hasBilingual && langBContent;
 
     // Check if raw content has a <语音> tag (voice-only message that hasn't been TTS'd yet)
-    const hasVoiceTag = !isUser && /<[语語]音>[\s\S]*?<\/[语語]音>/.test(m.content);
+    const hasVoiceTag = !literalQuote && !isUser && /<[语語]音>[\s\S]*?<\/[语語]音>/.test(m.content);
     const hasVoiceContent = voiceData?.url || voiceLoading || hasVoiceTag;
     // Don't render empty bubbles (e.g. messages that were just "---"), unless voice data exists or pending
     if (!displayContent && !hasVoiceContent) return null;
@@ -1062,7 +1063,7 @@ const MessageItem = React.memo(({
             {/* Layer 4: Text Content — shown when there's visible text after stripping voice tags */}
             {displayContent && (
             <div className={`relative z-10 ${isDeepSpaceBubble ? DIALOG_VISUAL_RULES.bubbleTextClass : isCompactBubble ? 'text-[15px] leading-[1.42]' : 'text-[15px] leading-relaxed'} whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text`} style={{ color: styleConfig.textColor }}>
-                {renderContent(displayContent)}
+                {literalQuote ? displayContent : renderContent(displayContent)}
             </div>
             )}
 
@@ -1094,7 +1095,7 @@ const MessageItem = React.memo(({
             )}
 
             {/* Layer 6: Voice Bar */}
-            {(voiceData?.url || voiceLoading || hasVoiceTag) && !isUser && m.type === 'text' && (() => {
+            {hasVoiceContent && !isUser && m.type === 'text' && (() => {
                 const vbBg = styleConfig.voiceBarBg;
                 const vbActiveBg = styleConfig.voiceBarActiveBg;
                 const vbBtn = styleConfig.voiceBarBtnColor;
@@ -1245,6 +1246,7 @@ const MessageItem = React.memo(({
 }, (prev, next) => {
     return prev.msg.id === next.msg.id &&
            prev.msg.content === next.msg.content &&
+           !!prev.msg.metadata?.ownWordingSource === !!next.msg.metadata?.ownWordingSource &&
            prev.isFirstInGroup === next.isFirstInGroup &&
            prev.isLastInGroup === next.isLastInGroup &&
            prev.activeTheme === next.activeTheme &&
