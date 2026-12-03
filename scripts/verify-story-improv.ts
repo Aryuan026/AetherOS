@@ -130,7 +130,7 @@ try {
     assert.equal((await host.playApproach(watch.ref, watch.d, watch.words.id, wp.id)).state,'ready');
     assert.equal((await host.readTable(watch.ref)).items[0].holder,'one');
   }
-  for (const path of ['unknown','invented','private','unrelated-basis','same','bypass']) {
+  for (const path of ['unknown','invented','private','unrelated-basis','contradiction','same','bypass']) {
     const ref = { ...base, runId: 'fog-' + path };
     await host.createTable(ref, { ...setup, items: [], hazards: [{ id: 'threshold', decisionId: 'first-door',
       trigger: '越过白雾门槛', cue: '白雾在门槛内翻涌。', consequence: 'death', bypassFactIds: ['bridge','hidden'] }],
@@ -140,9 +140,10 @@ try {
       rule: { kind:'challenge', lead: seat, together: true, victory: false, triggerId: 'threshold' } }, 0);
     const d = { id, version, seat };
     answer = { choice:'new_plan' };
-    const raw = path === 'same' ? '我唱着歌穿过原来的白雾门槛。' : '我从干桥走，不进雾。';
+    const detour = '我不越过白雾门槛，改走干桥。';
+    const raw = path === 'same' ? '我唱着歌穿过原来的白雾门槛。' : path === 'contradiction' ? '越过白雾门槛去看灯。' : detour;
     const words = await host.interpretPlayerWords(ref, d, raw, api);
-    answer = { goal: raw, basis: path === 'same' || path === 'unrelated-basis' ? 0 : 1, item:null, effort:-1 };
+    answer = { goal: path === 'contradiction' ? detour : raw, basis: path === 'same' || path === 'unrelated-basis' ? 0 : 1, item:null, effort:-1 };
     method = { path: path === 'same' || path === 'unknown' ? path : 'bypass', access:'none',target:null,
       evidence: path === 'invented' ? 'made-up' : path === 'private' ? 'hidden' : 'bridge' };
     const before = await host.readTable(ref);
@@ -165,12 +166,17 @@ try {
   }
   // An unrelated starting offer can't launder an attempt to enter a different established hazard.
   const elsewhere = await start('elsewhere', { ...setup, hazards: [{id:'wire',decisionId:'dock',
-    trigger:'碰到外侧电网',cue:'外侧每隔一秒闪一次蓝光。',consequence:'death'}] }, '我去舱外摸电网。');
+    trigger:'碰到外侧电网',cue:'外侧每隔一秒闪一次蓝光。',consequence:'death',bypassFactIds:['insulated']}],
+    facts:[...setup.facts,{id:'insulated',audience:'public',text:'绝缘通道可绕开电网。'}] }, '我去舱外摸电网。');
   answer = {goal:'碰到外侧电网',basis:0,item:null,effort:0,access:'none'};
   method = {path:'independent',access:'none',target:null,evidence:null};
   await assert.rejects(host.proposeApproach(elsewhere.ref,elsewhere.d,elsewhere.words.id,api), /还需要说清/);
   method.crosses = null;
   await assert.rejects(host.proposeApproach(elsewhere.ref,elsewhere.d,elsewhere.words.id,api), /既有条件/);
+  answer = {goal:'碰到外侧电网',basis:1,item:null,effort:0,access:'none'};
+  method = {...method,path:'bypass',evidence:'insulated'};
+  await assert.rejects(host.proposeApproach(elsewhere.ref,elsewhere.d,elsewhere.words.id,api), /既有条件/);
+  method = {...method,path:'independent',evidence:null};
   method.crosses = 'wire';
   const exposed = await host.proposeApproach(elsewhere.ref,elsewhere.d,elsewhere.words.id,api);
   assert.equal(exposed.method?.triggerId,'wire');
@@ -224,6 +230,10 @@ try {
       await assert.rejects(host.openStoryLead(ref,played.decision,api), /需要说清|Scene conditions changed/);
       assert.deepEqual(await host.readTable(ref),published);
       if (touch) continue;
+      answer = {goal:'改走干桥',basis:1,item:null,access:'none',effort:-1};
+      method = {...method,path:'bypass',evidence:'bridge'};
+      await assert.rejects(host.openStoryLead(ref,played.decision,api), /需要说清/);
+      assert.deepEqual(await host.readTable(ref),published);
       method.path = 'same';
     }
     const [lead, retry] = await Promise.all([0,1].map(() => host.openStoryLead(ref,played.decision,api)));

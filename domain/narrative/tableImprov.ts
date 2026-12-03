@@ -66,6 +66,8 @@ export function bindMethod(t: Table, seat: Seat, words: string, p: ApproachTerms
   // A literal contradiction is worth clarifying; mentioning what one explicitly won't do isn't a crossing.
   const affirms = (trigger: string) => [p.goal, words].some(text => text.split(trigger).slice(0, -1)
     .some(prefix => !/(?:不|没有|不会|不再|不打算|不准备)$/u.test(prefix)));
+  if (scene.danger?.trigger && audit?.path !== 'same' && affirms(scene.danger.trigger))
+    throw new Error('还需要说清：这个做法与现场的既有条件是否冲突？');
   if (audit?.path === 'bypass') {
     const hazards = scene.danger ? [scene.danger] : scene.otherTriggers;
     if (!audit.evidence || audit.evidence !== p.basisId || !hazards.some(h => h.bypassFactIds?.includes(p.basisId!)) ||
@@ -76,7 +78,7 @@ export function bindMethod(t: Table, seat: Seat, words: string, p: ApproachTerms
       if (scene.reuseRuling) method.path = 'original';
       else { method.triggerId = scene.danger!.id; method.cue = scene.danger!.cue; }
     }
-    else if (audit?.path !== 'independent' || (scene.danger?.trigger && affirms(scene.danger.trigger)))
+    else if (audit?.path !== 'independent')
       throw new Error('还需要说清：具体走哪条路，现场有什么依据？原话已保留。');
   }
   if (scene.otherTriggers.length && audit?.crosses !== null) {
@@ -85,8 +87,7 @@ export function bindMethod(t: Table, seat: Seat, words: string, p: ApproachTerms
     method.triggerId = h.id;
     method.cue = h.cue;
   }
-  if (!method.triggerId && scene.otherTriggers.some(h => h.trigger && affirms(h.trigger) &&
-      !(audit?.evidence === p.basisId && p.basisId && h.bypassFactIds?.includes(p.basisId))))
+  if (scene.otherTriggers.some(h => h.id !== method.triggerId && affirms(h.trigger)))
     throw new Error('还需要说清：这个做法与现场的既有条件是否冲突？');
   if (audit && !scene.mustHold) {
     if (audit.access === 'sight' && !p.item && !audit.target && !targets.size) {
