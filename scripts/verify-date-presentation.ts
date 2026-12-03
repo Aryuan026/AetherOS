@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { DateState } from '../types.ts';
+import type { DateState, Message } from '../types.ts';
+import { currentDateTurns, datePromptHistory, groupDateHistory } from '../utils/dateSessions.ts';
 import {
     buildDateSessionOutputContract,
     resolveDatePresentationMode,
@@ -34,6 +35,18 @@ assert.doesNotMatch(
 );
 
 const root = resolve(import.meta.dirname, '..');
+const scope = {charId:'c',personaMaskId:'p',progressBundleId:'b'};
+const turn = (id:number, minute:number, session?:string, opening=false):Message => ({
+    id, timestamp:minute*60000, charId:'c', role:'assistant', type:'text', content:String(id),
+    metadata:{source:'date',relationshipScope:scope,dateSessionId:session,isOpening:opening},
+});
+const rows = [turn(1,0),turn(2,30),turn(3,61),turn(4,62,undefined,true),turn(5,63,'dinner'),
+    turn(6,64,'other'),turn(7,65),turn(8,66),turn(9,1500,'dinner'),turn(10,1500,'dinner')];
+for (const otherScope of [{...scope,charId:'x'},{...scope,personaMaskId:'x'},{...scope,progressBundleId:'x'}])
+    rows.push({...turn(11,1501,'dinner'),charId:otherScope.charId,metadata:{source:'date',dateSessionId:'dinner',relationshipScope:otherScope}});
+rows.push({...turn(12,1502,'dinner'),metadata:{source:'date',dateSessionId:'dinner'}}, {...turn(13,1503,'dinner'),metadata:{relationshipScope:scope}});
+assert.deepEqual(groupDateHistory([...rows].reverse(),scope).map(ms=>ms.map(m=>m.id)),[[5,9,10],[7,8],[6],[4],[3],[1,2]]);
+assert.deepEqual(datePromptHistory(currentDateTurns(rows,scope,'dinner'),2).map(m=>m.content),['9','10']);
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 const dateAppSource = read('apps/DateApp.tsx');
 const dateSessionSource = read('components/date/DateSession.tsx');

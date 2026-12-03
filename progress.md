@@ -1,5 +1,15 @@
 # AetherOS Progress
 
+## 2026-12-03 · Finish the same dinner tomorrow
+
+The Date surface resumes a saved meeting by its original relationship and session ID. The reading view, ordinary reply/reroll, favorite, deletion and history detail use that meeting's messages. Real recording dates are unchanged. Legacy scoped rows without an ID keep the opening/30-minute fallback. No new store, background director, extra model call or dependency.
+
+Browser rehearsal: save a dinner, use the real Chat screen to send an unrelated text, reload on the next real date, choose “继续上次”, and reply. The foreground request included yesterday's cooking exchange, not the intervening SMS, another meeting one minute away or the other mask. Opening the save made zero model requests; sending the reply made one. Four messages across two real dates reopened as one history card. Favoriting/reopening and deleting the newer unrelated meeting preserved the dinner; deleting the dinner removed its save but not the SMS or other mask's message.
+
+In one local Qwen2.5 14B rehearsal the first response was “行啊，你来掌勺吧，我这就去准备些其他的食材。你需要帮忙吗？” After the reload and “好，那你来给我打下手。” it replied “好的，那我来打下手。你平时喜欢做什么菜呢？需要我帮你找什么特定的食材吗？” Qwen2.5 3B also stayed in the kitchen but narrated the player's actions; continuity of the delivered transcript does not guarantee roleplay quality.
+
+Reproduce: `npm run verify:date-presentation` for exact scope/legacy grouping; `npm run verify:date-overnight-browser` with Playwright and Chrome available. Add `-- --live` for localhost Ollama (default `qwen2.5:3b`; override `AETHEROS_TEST_MODEL`). If installed outside this project, set `AETHEROS_PLAYWRIGHT_MODULE` to the Playwright Core ESM entry and `AETHEROS_CHROME` to a Chrome executable. This uses synthetic data and an isolated browser origin; the test shell only selects the actual Date/Chat apps.
+
 ## 2026-12-01 Chat recall after a correction
 
 A misdated exhibition in an automatically generated continuity summary reproduced a player-visible wrong answer. The optional earlier-quote path now checks the summary against a delivered correction about the same subject and detail. If the player changes that detail again in recent chat, a short follow-up about the named subject can cite the newer original message alongside the question.

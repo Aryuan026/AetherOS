@@ -5,6 +5,7 @@ import { DB } from '../utils/db';
 import { CharacterProfile, Message, DateState } from '../types';
 import type { DatePresentationMode } from '../types';
 import type { HistoryScope } from '../domain/historyImport/types';
+import { currentDateTurns, datePromptHistory, dateSceneContinuity, dateSessionIdOf, groupDateHistory } from '../utils/dateSessions';
 import { ContextBuilder } from '../utils/context';
 import { safeResponseJson } from '../utils/safeApi';
 import { selectWorldlineMemoryContext } from '../utils/memoryCore';
@@ -186,33 +187,20 @@ const DateApp: React.FC = () => {
         return () => setShellStatusBarVariantOverride(null);
     }, [mode, setShellStatusBarVariantOverride]);
 
-    // --- Data Loading ---
-    const loadDateMessages = async () => {
-        if (char) {
-            const msgs = await DB.getMessagesByCharId(char.id);
-            const scope = dateRelationshipScopeRef.current
-                || strictRelationshipScopeForProfile(char.id, userProfile);
-            // 只筛选 source='date' 的消息用于小说模式显示
-            const filtered = scope
-                ? msgs.filter(m => (
-                    m.metadata?.source === 'date'
-                    && messageMatchesRelationshipScope(m, scope)
-                )).sort((a,b) => a.timestamp - b.timestamp)
-                : [];
-            setDateMessages(filtered);
-            
-            // 检查数据库中是否已经包含当前的 peekStatus（通过内容比对），避免重复保存
-            if (peekStatus && filtered.some(m => m.content === peekStatus && m.role === 'assistant')) {
-                setHasSavedOpening(true);
-            }
-        }
-    };
+    const stillViewingMeeting = (id: string, scope: HistoryScope) =>
+        dateSessionIdRef.current === id && !!dateRelationshipScopeRef.current &&
+        sameMessageRelationshipScope(scope, dateRelationshipScopeRef.current);
 
+    // Active transcript and history cards use the same relationship and meeting identity.
     useEffect(() => {
-        if (char && mode === 'session') {
-            loadDateMessages();
-        }
-    }, [char, mode]);
+        const scope = dateRelationshipScopeRef.current, id = dateSessionIdRef.current;
+        if (mode !== 'session' || !char || !scope || !id) return;
+        let active = true;
+        DB.getMessagesByCharId(char.id).then(rows => {
+            if (active) setDateMessages(currentDateTurns(rows, scope, id));
+        });
+        return () => { active = false; };
+    }, [char?.id, mode]);
 
     // --- Navigation Helpers ---
     const handleBack = () => {
@@ -281,6 +269,7 @@ const DateApp: React.FC = () => {
         }
         dateRelationshipScopeRef.current = savedScope;
         dateSessionIdRef.current = savedSessionId;
+        setDateMessages([]);
         setActiveCharacterId(pendingSessionChar.id);
         setMode('session');
         setPendingSessionChar(null);
@@ -335,7 +324,6 @@ const DateApp: React.FC = () => {
 
         // 2. 切换模式并刷新数据
         setMode('session');
-        await loadDateMessages();
     };
 
     const resolveDefaultPresentation = (c: CharacterProfile): DatePresentationMode => (
@@ -353,6 +341,7 @@ const DateApp: React.FC = () => {
         }
         dateRelationshipScopeRef.current = relationshipScope;
         dateSessionIdRef.current = createDateSessionId();
+        setDateMessages([]);
         setActiveCharacterId(c.id);
         setPeekLoading(false);
         setHasSavedOpening(false);
@@ -379,6 +368,7 @@ const DateApp: React.FC = () => {
         }
         dateRelationshipScopeRef.current = relationshipScope;
         dateSessionIdRef.current = createDateSessionId();
+        setDateMessages([]);
         setActiveCharacterId(c.id);
         setMode('peek');
         setPeekLoading(true);
@@ -497,7 +487,7 @@ const DateApp: React.FC = () => {
         if (!relationshipScope || !dateSessionId) throw new Error('Date session scope missing');
         
         // 1. Save User Msg
-        await DB.saveMessage({
+        const sentId = await DB.saveMessage({
             charId: char.id,
             role: 'user',
             type: 'text',
@@ -511,33 +501,13 @@ const DateApp: React.FC = () => {
             },
         });
         
-        // 2. Prepare Context
-        // Re-fetch messages. Since we saved the opening in handleEnterSession, 
-        // 'allMsgs' will now correctly contain: [History..., Opening, UserMsg]
-        const allCharMsgs = await DB.getMessagesByCharId(char.id);
-        const allMsgs = allCharMsgs.filter(message => (
-            messageMatchesRelationshipScope(message, relationshipScope)
-        ));
-        
-        // Update local state for display
-        const dateFiltered = allMsgs.filter(m => m.metadata?.source === 'date').sort((a,b) => a.timestamp - b.timestamp);
-        setDateMessages(dateFiltered);
-
-        const limit = char.contextLimit || 500;
-        
-        // Construct History for AI
-        // We exclude the very last message (UserMsg we just sent) from history array 
-        // because we'll pass it as the explicit user prompt "content".
-        // BUT, we must ensure the Opening (Assistant) is included in history.
-        const historyMsgs = allMsgs.slice(-limit, -1).map(m => {
-            const timeAxis = `[${new Date(m.timestamp).toLocaleString('zh-CN')}]`;
-            const source = m.metadata?.source === 'call' ? '[通话]' : m.metadata?.source === 'date' ? '[约会]' : '[聊天]';
-            return {
-                role: m.role,
-                content: m.type === 'image' ? `${timeAxis} ${source} [User sent an image]` : `${timeAxis} ${source} ${m.content}`
-            };
-        });
-        const previousDateUserMessage = [...allMsgs.slice(0, -1)].reverse().find(message => message.role === 'user');
+        const dateTurns = currentDateTurns(await DB.getMessagesByCharId(char.id), relationshipScope, dateSessionId);
+        const sentIndex = dateTurns.findIndex(m => m.id === sentId);
+        if (sentIndex < 0) throw new Error('Date turn missing');
+        const previous = dateTurns.slice(0, sentIndex);
+        if (stillViewingMeeting(dateSessionId, relationshipScope)) setDateMessages(dateTurns);
+        const historyMsgs = datePromptHistory(previous, char.contextLimit || 500);
+        const previousDateUserMessage = [...previous].reverse().find(m => m.role === 'user');
 
         const worldlineMemory = await selectWorldlineMemoryContext({
             char,
@@ -545,7 +515,7 @@ const DateApp: React.FC = () => {
             mode: 'date_scene',
             surface: 'date',
             relationshipScope,
-            currentMessages: allMsgs,
+            currentMessages: dateTurns.slice(0, sentIndex + 1),
             query: text,
             budgetChars: 1200,
         });
@@ -611,7 +581,7 @@ const DateApp: React.FC = () => {
         ].filter(Boolean).join('\n');
         const dateEmotions = ['normal', 'happy', 'angry', 'sad', 'shy', ...(char.customDateSprites || [])];
         const outputContract = buildDateSessionOutputContract(presentationMode, dateEmotions);
-        systemPrompt += `${DATE_EXPERIENCE_BOUNDARY}\n\n${outputContract.systemPrompt}`;
+        systemPrompt += `${DATE_EXPERIENCE_BOUNDARY}\n${dateSceneContinuity}\n\n${outputContract.systemPrompt}`;
 
         const response = await fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
             method: 'POST',
@@ -665,10 +635,7 @@ const DateApp: React.FC = () => {
         
         // Refresh local state
         const freshMsgs = await DB.getMessagesByCharId(char.id);
-        setDateMessages(freshMsgs.filter(m => (
-            m.metadata?.source === 'date'
-            && messageMatchesRelationshipScope(m, relationshipScope)
-        )).sort((a,b) => a.timestamp - b.timestamp));
+        if (stillViewingMeeting(dateSessionId, relationshipScope)) setDateMessages(currentDateTurns(freshMsgs, relationshipScope, dateSessionId));
 
         return content;
     };
@@ -680,31 +647,19 @@ const DateApp: React.FC = () => {
         const lastMsg = dateMessages[dateMessages.length - 1];
         if (lastMsg.role !== 'assistant') throw new Error("Cannot reroll user message");
         const initiatingScope = relationshipScopeFromMessage(lastMsg);
-        const dateSessionId = typeof lastMsg.metadata?.dateSessionId === 'string'
-            ? lastMsg.metadata.dateSessionId
-            : undefined;
-        if (!initiatingScope || !dateSessionId) throw new Error('Date reroll scope missing');
+        const dateSessionId = dateSessionIdOf(lastMsg);
+        if (!initiatingScope || !dateSessionId || !stillViewingMeeting(dateSessionId, initiatingScope)) throw new Error('Date reroll scope missing');
 
-        // 1. Delete last AI message
-        await DB.deleteMessage(lastMsg.id);
-        
-        // 2. Find the user input that triggered it
-        const allMsgs = await DB.getMessagesByCharId(char.id);
-        const validMsgs = allMsgs.filter(m => (
-            m.id !== lastMsg.id
-            && messageMatchesRelationshipScope(m, initiatingScope)
-        ));
+        const turns = currentDateTurns(await DB.getMessagesByCharId(char.id), initiatingScope, dateSessionId);
+        if (turns[turns.length - 1]?.id !== lastMsg.id) throw new Error('Date turn changed');
+        const validMsgs = turns.slice(0, -1);
         const lastUserMsg = validMsgs[validMsgs.length - 1];
-        
         if (!lastUserMsg || lastUserMsg.role !== 'user') throw new Error("Context lost");
         const previousDateUserMessage = [...validMsgs.slice(0, -1)].reverse().find(message => message.role === 'user');
 
         // 3. Call API logic
         const limit = char.contextLimit || 500;
-        const historyMsgs = validMsgs.slice(-limit, -1).map(m => ({
-            role: m.role,
-            content: m.type === 'image' ? '[User sent an image]' : m.content
-        }));
+        const historyMsgs = datePromptHistory(validMsgs.slice(0, -1), limit);
 
         const worldlineMemoryR = await selectWorldlineMemoryContext({
             char,
@@ -778,7 +733,7 @@ const DateApp: React.FC = () => {
         ].filter(Boolean).join('\n');
         const dateEmotions = ['normal', 'happy', 'angry', 'sad', 'shy', ...(char.customDateSprites || [])];
         const outputContract = buildDateSessionOutputContract(presentationMode, dateEmotions);
-        systemPrompt += `${DATE_EXPERIENCE_BOUNDARY}\n\n${outputContract.systemPrompt}`;
+        systemPrompt += `${DATE_EXPERIENCE_BOUNDARY}\n${dateSceneContinuity}\n\n${outputContract.systemPrompt}`;
 
         const response = await fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
             method: 'POST',
@@ -830,12 +785,10 @@ const DateApp: React.FC = () => {
             },
         });
         
+        await DB.deleteMessage(lastMsg.id);
         // Sync
         const freshMsgs = await DB.getMessagesByCharId(char.id);
-        setDateMessages(freshMsgs.filter(m => (
-            m.metadata?.source === 'date'
-            && messageMatchesRelationshipScope(m, initiatingScope)
-        )).sort((a,b) => a.timestamp - b.timestamp));
+        if (stillViewingMeeting(dateSessionId, initiatingScope)) setDateMessages(currentDateTurns(freshMsgs, initiatingScope, dateSessionId));
 
         return content;
     };
@@ -893,63 +846,17 @@ const DateApp: React.FC = () => {
             setMode('history');
             return;
         }
-        // dateMsgs sorted DESCENDING (newest first)
-        const dateMsgs = msgs.filter(m => (
-            m.metadata?.source === 'date'
-            && messageMatchesRelationshipScope(m, relationshipScope)
-        )).sort((a, b) => b.timestamp - a.timestamp);
-        
-        const sessions: DateHistorySession[] = [];
-        const pushSession = (rawSession: Message[]) => {
-            const chrono = [...rawSession].reverse();
-            const sessionStartMsg = chrono[0];
-            const sessionEndMsg = chrono[chrono.length - 1] || sessionStartMsg;
-            const anchorMsg = chrono.find(m => m.metadata?.isOpening === true) || sessionStartMsg;
-            sessions.push({
-                id: String(anchorMsg?.metadata?.dateSessionId || `${anchorMsg?.id || sessionStartMsg?.id || Date.now()}-${sessionEndMsg?.id || ''}`),
-                date: new Date(sessionStartMsg.timestamp).toLocaleString('zh-CN'),
-                timestamp: sessionStartMsg.timestamp,
-                msgs: chrono,
-                excerpt: getDateHistoryExcerpt(chrono),
-                isFavorite: chrono.some(m => m.metadata?.dateFavorite === true),
-                anchorMessageId: anchorMsg?.id,
-            });
-        };
-
-        if (dateMsgs.length > 0) {
-            // Group by strict time gap (30 mins) OR explicit Opening flag
-            let currentSession: Message[] = [dateMsgs[0]];
-            
-            for (let i = 1; i < dateMsgs.length; i++) {
-                const prev = dateMsgs[i-1]; // Newer message
-                const curr = dateMsgs[i];   // Older message
-                
-                // Break session if:
-                // 1. Time gap > 30 minutes
-                // 2. OR THE PREVIOUS (Newer) message was an opening. 
-                //    (If 'prev' is an opening, it means 'prev' is the START of the newer session we just accumulated. 
-                //     So 'curr' must belong to an older, different session.)
-                const isTimeBreak = Math.abs(prev.timestamp - curr.timestamp) > 30 * 60 * 1000;
-                const splitSincePrevWasOpening = prev.metadata?.isOpening === true;
-                const previousSessionId = prev.metadata?.dateSessionId;
-                const currentSessionId = curr.metadata?.dateSessionId;
-                const splitBySessionId = previousSessionId !== currentSessionId
-                    && Boolean(previousSessionId || currentSessionId);
-
-                if (splitBySessionId || isTimeBreak || splitSincePrevWasOpening) {
-                    // This session ends. Convert from DESC accumulation to chronological display data.
-                    pushSession(currentSession);
-                    currentSession = [curr];
-                } else {
-                    currentSession.push(curr);
-                }
-            }
-            // Push final session
-            pushSession(currentSession);
-        }
-        // Do NOT reverse sessions array. We want [NewestSession, OlderSession, OldestSession].
-        // Default loop populated them New -> Old.
-        setHistorySessions(sessions);
+        setHistorySessions(groupDateHistory(msgs, relationshipScope).map(chrono => {
+            const first = chrono[0];
+            const anchor = chrono.find(m => m.metadata?.isOpening) || first;
+            const sessionId = dateSessionIdOf(first);
+            return {
+                id: JSON.stringify(sessionId ? ['session', sessionId] : ['legacy', first.id]),
+                date: new Date(first.timestamp).toLocaleString('zh-CN'),
+                timestamp: first.timestamp, msgs: chrono, excerpt: getDateHistoryExcerpt(chrono),
+                isFavorite: chrono.some(m => m.metadata?.dateFavorite === true), anchorMessageId: anchor.id,
+            };
+        }));
         setMode('history');
     };
 
@@ -957,11 +864,13 @@ const DateApp: React.FC = () => {
         const nextFavorite = !session.isFavorite;
         const anchorId = session.anchorMessageId || session.msgs[0]?.id;
         if (!anchorId) return;
-        await DB.updateMessageMetadata(anchorId, { dateFavorite: nextFavorite });
+        // Earlier versions could favorite multiple chunks of the same meeting.
+        const ids = nextFavorite ? [anchorId] : session.msgs.filter(m => m.metadata?.dateFavorite).map(m => m.id);
+        await Promise.all(ids.map(id => DB.updateMessageMetadata(id, { dateFavorite: nextFavorite })));
         setHistorySessions(prev => prev.map(item => {
             if (item.id !== session.id) return item;
             const nextMsgs = item.msgs.map(msg => (
-                msg.id === anchorId
+                ids.includes(msg.id)
                     ? { ...msg, metadata: { ...(msg.metadata || {}), dateFavorite: nextFavorite } }
                     : msg
             ));
@@ -978,8 +887,10 @@ const DateApp: React.FC = () => {
             return;
         }
         await DB.deleteMessages(ids);
-        const deletingNewestSession = historySessions[0]?.id === deleteTargetSession.id;
-        if (char && deletingNewestSession && char.savedDateState) {
+        const saved = char?.savedDateState;
+        const deleted = deleteTargetSession.msgs[0];
+        if (char && saved?.sessionId && saved.sessionId === dateSessionIdOf(deleted) &&
+            saved.relationshipScope && messageMatchesRelationshipScope(deleted, saved.relationshipScope)) {
             updateCharacter(char.id, { savedDateState: undefined });
         }
         setHistorySessions(prev => prev.filter(item => item.id !== deleteTargetSession.id));
@@ -1309,7 +1220,10 @@ const DateApp: React.FC = () => {
                     userProfile={userProfile}
                     messages={dateMessages}
                     peekStatus={peekStatus.startsWith('(无法感知状态:') ? '' : peekStatus}
-                    initialState={char.savedDateState}
+                    initialState={char.savedDateState?.relationshipScope && dateRelationshipScopeRef.current &&
+                        char.savedDateState.sessionId === dateSessionIdRef.current &&
+                        sameMessageRelationshipScope(char.savedDateState.relationshipScope, dateRelationshipScopeRef.current)
+                        ? char.savedDateState : undefined}
                     initialPresentationMode={resolveDefaultPresentation(char)}
                     sessionId={dateSessionIdRef.current || undefined}
                     relationshipScope={dateRelationshipScopeRef.current || undefined}
