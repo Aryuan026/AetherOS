@@ -503,7 +503,7 @@ const DateApp: React.FC = () => {
         
         const dateTurns = currentDateTurns(await DB.getMessagesByCharId(char.id), relationshipScope, dateSessionId);
         const sentIndex = dateTurns.findIndex(m => m.id === sentId);
-        if (sentIndex < 0) throw new Error('Date turn missing');
+        if (sentIndex < 0 || dateTurns[sentIndex].content !== text) throw new Error('Date turn changed');
         const previous = dateTurns.slice(0, sentIndex);
         if (stillViewingMeeting(dateSessionId, relationshipScope)) setDateMessages(dateTurns);
         const historyMsgs = datePromptHistory(previous, char.contextLimit || 500);
@@ -618,20 +618,7 @@ const DateApp: React.FC = () => {
         }
 
         // 3. Save AI Response
-        await DB.saveMessage({
-            charId: char.id,
-            role: 'assistant',
-            type: 'text',
-            content,
-            metadata: {
-                source: 'date',
-                temporalClass: 'live',
-                relationshipScope,
-                dateSessionId,
-                interactionId: `date:${dateSessionId}`,
-                assistantResponseId: `date-response-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            },
-        });
+        await DB.commitDateReply({ relationshipScope, dateSessionId, source: dateTurns[sentIndex], content });
         
         // Refresh local state
         const freshMsgs = await DB.getMessagesByCharId(char.id);
@@ -769,23 +756,8 @@ const DateApp: React.FC = () => {
             }
         }
 
-        await DB.saveMessage({
-            charId: char.id,
-            role: 'assistant',
-            type: 'text',
-            content,
-            metadata: {
-                source: 'date',
-                temporalClass: 'live',
-                relationshipScope: initiatingScope,
-                dateSessionId,
-                interactionId: `date:${dateSessionId}`,
-                assistantResponseId: `date-response-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                rerollOfMessageId: lastMsg.id,
-            },
-        });
-        
-        await DB.deleteMessage(lastMsg.id);
+        await DB.commitDateReply({ relationshipScope: initiatingScope, dateSessionId,
+            source: lastUserMsg, replaces: turns[turns.length - 1], content });
         // Sync
         const freshMsgs = await DB.getMessagesByCharId(char.id);
         if (stillViewingMeeting(dateSessionId, initiatingScope)) setDateMessages(currentDateTurns(freshMsgs, initiatingScope, dateSessionId));
@@ -886,9 +858,12 @@ const DateApp: React.FC = () => {
             setDeleteTargetSession(null);
             return;
         }
-        await DB.deleteMessages(ids);
-        const saved = char?.savedDateState;
         const deleted = deleteTargetSession.msgs[0];
+        const dateSessionId = dateSessionIdOf(deleted);
+        const relationshipScope = relationshipScopeFromMessage(deleted);
+        if (!relationshipScope) return;
+        await DB.deleteMessages(dateSessionId ? { relationshipScope, dateSessionId } : ids);
+        const saved = char?.savedDateState;
         if (char && saved?.sessionId && saved.sessionId === dateSessionIdOf(deleted) &&
             saved.relationshipScope && messageMatchesRelationshipScope(deleted, saved.relationshipScope)) {
             updateCharacter(char.id, { savedDateState: undefined });

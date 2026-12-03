@@ -28,6 +28,8 @@ import {
 import { assertWorldbookProjectionDeliveryReceipt } from '../domain/worldbook/projection';
 import { normalizeUserPersonaProfile } from './userPersonaMasks';
 import { archiveLiveMessage } from './dailyArchive/liveSync';
+import { matchesDateSession } from './dateSessions';
+import type { MessageRelationshipScope } from '../types';
 import {
     archiveDiaryEvidence,
     archiveSocialPostEvidence,
@@ -2171,6 +2173,43 @@ export const DB = {
     });
   },
 
+  // A pending model request belongs to the initiating turn, not to the open page.
+  commitDateReply: async ({ relationshipScope, dateSessionId, source, content, replaces }: {
+      relationshipScope: MessageRelationshipScope; dateSessionId: string; source: Message; content: string; replaces?: Message;
+  }): Promise<void> => {
+      const db = await openDB();
+      const committed = await new Promise<Message>((resolve, reject) => {
+          const tx = db.transaction(STORE_MESSAGES, 'readwrite');
+          const store = tx.objectStore(STORE_MESSAGES);
+          const user = store.get(source.id);
+          const old = replaces ? store.get(replaces.id) : undefined;
+          let saved: Message;
+          const unchanged = (row: Message | undefined, expected: Message, role: Message['role']) =>
+              row && row.role === role && matchesDateSession(row, relationshipScope, dateSessionId)
+              && row.content === expected.content && row.timestamp === expected.timestamp
+              && (row.metadata?.dailyArchiveRevision ?? 1) === (expected.metadata?.dailyArchiveRevision ?? 1);
+          // IDB executes requests in order. Read both originals under the same write lock.
+          (old ?? user).onsuccess = () => {
+              const target = old?.result as Message | undefined;
+              if (!unchanged(user.result, source, 'user') || (replaces && (
+                  !unchanged(target, replaces, 'assistant') ||
+                  (target?.metadata?.dateReplyToId != null && target.metadata.dateReplyToId !== source.id)
+              ))) { tx.abort(); return; }
+              const response = { assistantResponseId: `date-response-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, dateReplyToId: source.id };
+              const row = target
+                  ? nextDailyArchiveRevision({ ...target, content, metadata: { ...target.metadata, ...response } })
+                  : { charId: relationshipScope.charId, role: 'assistant' as const, type: 'text' as const, content,
+                      timestamp: Date.now(), metadata: { source: 'date', temporalClass: 'live' as const, relationshipScope,
+                          dateSessionId, interactionId: `date:${dateSessionId}`, ...response } };
+              const write = target ? store.put(row) : store.add(row);
+              write.onsuccess = () => { saved = { ...row, id: Number(write.result) }; };
+          };
+          tx.oncomplete = () => resolve(saved);
+          tx.onabort = () => reject(tx.error ?? new Error('见面原话或回复已变更，本次未写入'));
+      });
+      await reconcileLiveMessageWithDailyArchive(committed, 'active');
+  },
+
   updateMessage: async (id: number, content: string): Promise<void> => {
     const db = await openDB();
     const transaction = db.transaction(STORE_MESSAGES, 'readwrite');
@@ -2254,24 +2293,42 @@ export const DB = {
     });
   },
 
-  deleteMessages: async (ids: number[]): Promise<void> => {
+  deleteMessages: async (target: number[] | { relationshipScope: MessageRelationshipScope; dateSessionId: string }): Promise<void> => {
       const db = await openDB();
       const transaction = db.transaction(STORE_MESSAGES, 'readwrite');
       const store = transaction.objectStore(STORE_MESSAGES);
       const deletedMessages: Message[] = [];
-      ids.forEach(id => {
-          const request = store.get(id);
+      if (Array.isArray(target)) {
+          target.forEach(id => {
+              const request = store.get(id);
+              request.onsuccess = () => {
+                  const data = request.result as Message | undefined;
+                  if (data) deletedMessages.push(nextDailyArchiveRevision(data));
+                  store.delete(id);
+              };
+          });
+      } else {
+          // The history card can predate a completed reply; enumerate at deletion time.
+          const request = store.index('charId').openCursor(IDBKeyRange.only(target.relationshipScope.charId));
           request.onsuccess = () => {
-              const data = request.result as Message | undefined;
-              if (data) deletedMessages.push(nextDailyArchiveRevision(data));
-              store.delete(id);
+              const cursor = request.result;
+              if (!cursor) return;
+              const row = cursor.value as Message;
+              if (matchesDateSession(row, target.relationshipScope, target.dateSessionId)) {
+                  deletedMessages.push(nextDailyArchiveRevision(row));
+                  cursor.delete();
+              }
+              cursor.continue();
           };
-      });
+      }
       return new Promise((resolve, reject) => {
           transaction.oncomplete = async () => {
-              await Promise.all(deletedMessages.map(message => (
-                  reconcileLiveMessageWithDailyArchive(message, 'tombstoned')
-              )));
+              if (Array.isArray(target)) {
+                  await Promise.all(deletedMessages.map(row => reconcileLiveMessageWithDailyArchive(row, 'tombstoned')));
+              } else {
+                  // Rows from one meeting may share a day archive chunk.
+                  for (const row of deletedMessages) await reconcileLiveMessageWithDailyArchive(row, 'tombstoned');
+              }
               resolve();
           };
           transaction.onerror = () => reject(transaction.error ?? new Error('Messages delete failed'));

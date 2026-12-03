@@ -9,11 +9,15 @@ export function dateSessionIdOf(message: Message): string | undefined {
 
 const byTime = (a: Message, b: Message) => a.timestamp - b.timestamp || a.id - b.id;
 const belongsToDate = (m: Message, scope: HistoryScope) =>
-    m.metadata?.source === 'date' && messageMatchesRelationshipScope(m, scope);
+    !m.groupId && m.metadata?.source === 'date' && messageMatchesRelationshipScope(m, scope);
 
 // A live meeting always has an explicit identity. Never infer its transcript from a time gap.
+export function matchesDateSession(m: Message, scope: HistoryScope, id: string) {
+    return !!id && belongsToDate(m, scope) && dateSessionIdOf(m) === id;
+}
+
 export function currentDateTurns(rows: Message[], scope: HistoryScope, id: string) {
-    return rows.filter(m => belongsToDate(m, scope) && dateSessionIdOf(m) === id).sort(byTime);
+    return rows.filter(m => matchesDateSession(m, scope, id)).sort(byTime);
 }
 
 export function groupDateHistory(rows: Message[], scope: HistoryScope): Message[][] {

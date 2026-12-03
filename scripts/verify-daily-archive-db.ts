@@ -190,6 +190,56 @@ await DB.updateMessage(unscopedId, '没有关系归属的消息被编辑');
 await DB.deleteMessage(unscopedId);
 assert.equal(await documentFor(unscopedScopeB), null, 'messages without scope must fail closed');
 
+// Delayed Date replies are committed against their originals, never against the open page.
+const dinner = { relationshipScope: scopeFor('dinner', runId), dateSessionId: 'dinner' };
+const dinnerUserId = await DB.saveMessage({ charId: runId, role: 'user', type: 'text', content: '洗菜。',
+    metadata: { source: 'date', ...dinner } });
+const dinnerRows = () => DB.getMessagesByCharId(runId);
+const source = (await dinnerRows()).find(m => m.id === dinnerUserId)!;
+const send = { ...dinner, source, content: '你掌勺。' };
+await activate(scopeFor('away', runId));
+await DB.commitDateReply(send); // leaving/switching masks is not deletion
+const original = (await dinnerRows()).find(m => m.role === 'assistant')!;
+const rewrite = { ...send, replaces: original, content: '我给你打下手。' };
+const messageId = `live:${runId}:${original.id}`;
+const versions = () => listDailyArchiveMessageRevisions({ messageId });
+const archiveRow = async () => (await listAllDailyArchiveDocuments()).flatMap(d => d.messages).find(m => m.id === messageId);
+assert.equal((await archiveRow())?.content, original.content);
+
+// Abort after the IDB put request succeeds but before the transaction commits.
+const put = IDBObjectStore.prototype.put;
+IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+    const req = put.apply(this, args);
+    if (this.name === 'messages') req.addEventListener('success', () => this.transaction.abort());
+    return req;
+};
+try { await assert.rejects(DB.commitDateReply(rewrite)); } finally { IDBObjectStore.prototype.put = put; }
+assert.deepEqual((await dinnerRows()).filter(m => m.role === 'assistant'), [original]);
+assert.equal((await archiveRow())?.revision, 1);
+assert.deepEqual(await versions(), []);
+
+await DB.commitDateReply(rewrite);
+await assert.rejects(DB.commitDateReply({ ...rewrite, content: '迟到的另一版' }));
+const active = (await dinnerRows()).filter(m => m.role === 'assistant');
+assert.equal(active.length, 1);
+assert.deepEqual([active[0].id, active[0].timestamp, active[0].content], [original.id, original.timestamp, rewrite.content]);
+assert.equal((await archiveRow())?.revision, 2);
+assert.equal((await archiveRow())?.content, rewrite.content);
+assert.deepEqual((await versions()).map(v => [v.revision, v.message.content, v.replacedByRevision]), [[1, original.content, 2]]);
+await assert.rejects(DB.commitDateReply({ ...send, relationshipScope: scopeFor('other', runId) }));
+await assert.rejects(DB.commitDateReply({ ...send, dateSessionId: 'other' }));
+await DB.updateMessage(source.id, '先别洗菜。');
+await DB.updateMessage(source.id, source.content); // same words again, not the same revision
+await assert.rejects(DB.commitDateReply(send));
+await DB.deleteMessage(source.id);
+await assert.rejects(DB.commitDateReply(send));
+await assert.rejects(DB.commitDateReply({ ...rewrite, replaces: active[0] }));
+assert.deepEqual(await dinnerRows(), active);
+await DB.deleteMessages(dinner);
+await assert.rejects(DB.commitDateReply(send));
+assert.deepEqual(await dinnerRows(), []);
+assert.equal((await archiveRow())?.status, 'tombstoned');
+
 const backupDocuments = await listAllDailyArchiveDocuments();
 const backupRevisions = await listAllDailyArchiveMessageRevisions();
 const restoreFactory = new IDBFactory();

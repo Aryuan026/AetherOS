@@ -4,6 +4,8 @@
 
 The Date surface resumes a saved meeting by its original relationship and session ID. The reading view, ordinary reply/reroll, favorite, deletion and history detail use that meeting's messages. Real recording dates are unchanged. Legacy scoped rows without an ID keep the opening/30-minute fallback. No new store, background director, extra model call or dependency.
 
+PR #24 follow-up: leaving the page keeps a pending reply eligible; deleting or revising its source revokes it in the messages transaction. Rewriting updates one reply in place (same ID and original recording time); the daily archive retains the superseded wording. Chrome exercised both deletion orders with a held HTTP response, including reroll. The DB test aborts a successful put before commit and verifies that only the old reply remains, with no phantom archive revision.
+
 Browser rehearsal: save a dinner, use the real Chat screen to send an unrelated text, reload on the next real date, choose “继续上次”, and reply. The foreground request included yesterday's cooking exchange, not the intervening SMS, another meeting one minute away or the other mask. Opening the save made zero model requests; sending the reply made one. Four messages across two real dates reopened as one history card. Favoriting/reopening and deleting the newer unrelated meeting preserved the dinner; deleting the dinner removed its save but not the SMS or other mask's message.
 
 In one local Qwen2.5 14B rehearsal the first response was “行啊，你来掌勺吧，我这就去准备些其他的食材。你需要帮忙吗？” After the reload and “好，那你来给我打下手。” it replied “好的，那我来打下手。你平时喜欢做什么菜呢？需要我帮你找什么特定的食材吗？” Qwen2.5 3B also stayed in the kitchen but narrated the player's actions; continuity of the delivered transcript does not guarantee roleplay quality.

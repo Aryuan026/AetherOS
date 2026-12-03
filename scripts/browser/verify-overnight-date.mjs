@@ -96,6 +96,42 @@ try {
     const remaining=await rows(); assert(remaining.some(m=>m.content===privateLine) && remaining.some(m=>m.content===aside));
     assert(!remaining.some(m=>m.metadata?.source==='date' && m.metadata.relationshipScope.personaMaskId==='dinner-mask'));
     await b('返回').click(); await enter(); await b('离开').waitFor(); assert.equal(await b('继续上次').count(),0);
+    if (!live) {
+        // Observe the real IndexedDB result, rather than sleeping after the HTTP response.
+        await page.evaluate(()=>{
+            const commit=window.dinnerDB.commitDateReply;
+            window.dinnerDB.commitDateReply=async input=>{
+                try { await commit(input); window.lastDateWrite='saved'; }
+                catch(e) { window.lastDateWrite='rejected'; throw e; }
+            };
+        });
+        for (const test of ['leave','delete-send','delete-reroll']) {
+            if (test!=='leave') { await b('返回').click(); await enter(); }
+            if (test==='delete-reroll') { await say('洗菜。'); await b('重写这句回复').waitFor(); }
+            await page.evaluate(()=>{window.lastDateWrite=null;});
+            const held=Promise.withResolvers();
+            await page.route('**/table-test/**',r=>held.resolve(r),{times:1});
+            const requested=page.waitForRequest('**/table-test/**');
+            if (test==='delete-reroll') await b('重写这句回复').click(); else await say('给我打下手。');
+            await requested;
+            const route=await held.promise;
+            const release=async expected=>{
+                await route.fulfill({json:{choices:[{message:{content:'迟到的回复：围裙在这里。'}}]}});
+                await page.waitForFunction(value=>window.lastDateWrite===value,expected);
+            };
+            await leave(); await history(); await page.getByRole('button',{name:/[12] 句/}).first().click();
+            if (test==='leave') {
+                await release('saved');
+                assert((await rows()).some(m=>m.content==='迟到的回复：围裙在这里。'));
+            }
+            await b('删除').click(); await b('删除').last().click(); await page.getByText('暂无见面记录').waitFor();
+            if (test!=='leave') await release('rejected');
+            const left=await rows();
+            assert(!left.some(m=>m.metadata?.source==='date' && m.metadata.relationshipScope.personaMaskId==='dinner-mask'));
+            assert(left.some(m=>m.content===privateLine) && left.some(m=>m.content===aside));
+        }
+        console.log('Chrome: late reply after exit saved; stale card deletes it; late send and reroll after deletion rejected.');
+    }
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify({days:2,meetingCount:1,resumeRequests:0,ordinaryReplyRequests:1,extraDirectorRequests:0,
         provider:live?(process.env.AETHEROS_TEST_MODEL || 'qwen2.5:3b'):'fixture',firstReply:oldReply.content,continued:final.at(-1).content,historyActions:'favorite/reopen/delete OK'},null,2));

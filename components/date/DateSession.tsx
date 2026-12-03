@@ -684,7 +684,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             {/* Menu Layer */}
             <div className="absolute top-0 right-0 z-[100] flex justify-end gap-2.5 px-3 pb-3 pointer-events-auto" style={{ paddingTop: DATE_SCENE_CONTROLS_TOP }}>
                 {!isTyping && canReroll && (
-                    <button onClick={(e) => { e.stopPropagation(); handleRerollClick(); }} className={`w-9 h-9 rounded-full flex items-center justify-center border transition-all shadow-lg active:scale-95 ${isNovelMode ? 'bg-white/10 backdrop-blur-md border-slate-300/30 text-slate-400 hover:bg-white/20' : 'bg-black/30 backdrop-blur-md border-white/20 text-white hover:bg-white/20'}`}>
+                    <button aria-label="重写这句回复" onClick={(e) => { e.stopPropagation(); handleRerollClick(); }} className={`w-9 h-9 rounded-full flex items-center justify-center border transition-all shadow-lg active:scale-95 ${isNovelMode ? 'bg-white/10 backdrop-blur-md border-slate-300/30 text-slate-400 hover:bg-white/20' : 'bg-black/30 backdrop-blur-md border-white/20 text-white hover:bg-white/20'}`}>
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-[18px] h-[18px]"><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
                     </button>
                 )}
