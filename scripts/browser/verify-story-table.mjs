@@ -65,7 +65,13 @@ const server = http.createServer(async (req, res) => {
             choices: [
               {
                 message: {
-                  content: JSON.stringify('words' in packet
+                  content: JSON.stringify('candidate' in packet ? { override: 'none', depicted: packet.candidate.result.includes('辨不清') ? 'lost' : 'won' }
+                    : 'methodCheck' in packet ? {path:'independent',access:packet.methodCheck.includes('令牌') ? 'touch' : 'none',target:packet.methodCheck.includes('令牌') ? '令牌' : null,evidence:null}
+                    : 'items' in packet ? { goal: packet.words.includes('令牌') ? '拓下令牌的纹样' : '查明来由', basis: 1,
+                        item: packet.words.includes('令牌') ? '令牌' : null, access:packet.words.includes('令牌') ? 'touch' : 'none', effort: 0 }
+                    : 'outcome' in packet && 'attempt' in packet
+                      ? { result: packet.outcome === 'lost' ? '灰迹辨不清了。' : packet.attempt.startsWith('记录') ? '记事本上留了三道月牙的草图。' : '纸面留下了三枚相连的月牙。', detail: packet.attempt.startsWith('记录') ? null : '石壁上有一道弯月形的刻痕。', prose: '风贴着石壁过去，纸角轻轻翘起来。', opening: packet.attempt.startsWith('记录') ? null : '要不要记录刚才的纹样？' }
+                    : 'words' in packet
                     ? { choice: packet.words.includes('绕开') ? 'avoid'
                         : packet.words.includes('拦住') ? 'block' : 'new_plan' }
                     : { echoId: packet.memories[0]?.id, draft: '站台静了下来。' }),
@@ -173,9 +179,13 @@ const setup = {
 };
 const run = (name, ...args) =>
   page.evaluate(async ({ name, args }) => await window.storyTable[name](...args), { name, args });
-async function tokenDecision() {
-  const trial = { ...ref, runId: 'speech' };
-  await run('createTable', trial, { ...setup, items: [{ id: '令牌', holder: null }] });
+async function tokenDecision(improv = false) {
+  const trial = { ...ref, runId: improv ? 'improv' : 'speech' };
+  const facts = improv ? [
+    { id: 'desk', text: '石台托着一枚带纹样的令牌，旁边有薄纸和炭条。', audience: 'public' },
+    { id: 'hidden', text: secret, audience: 'one' },
+  ] : setup.facts;
+  await run('createTable', trial, { ...setup, facts, items: [{ id: '令牌', holder: null }] });
   const version = await run(
     'openDecision',
     trial,
@@ -188,14 +198,14 @@ async function tokenDecision() {
     0,
   );
   const d = { id: 'last', version, seat: 'two' };
-  await run('actOnOffer', trial, 'last', version, 'one', 'act'); // synthetic peer, never a real person's seat
+  await run('actOnOffer', trial, 'last', version, 'one', improv ? 'withdraw' : 'act'); // synthetic peer
   return { trial, d };
 }
 async function fogDecision() {
   const trial = { ...ref, runId: 'alternate' };
-  await run('createTable', trial, setup);
+  await run('createTable', trial, { ...setup, hazards: setup.hazards.map(h => ({ ...h, trigger: '越过白雾门槛' })) });
   const version = await run('openDecision', trial, {
-    id: 'fog', at: 1, title: '看清界线',
+    id: 'fog', at: 1, title: '越过白雾门槛',
     rule: { kind: 'challenge', lead: 'one', together: false, victory: false },
   }, 0);
   return { trial, d: { id: 'fog', version, seat: 'one' } };
@@ -204,8 +214,9 @@ async function tryWords() {
   await launch();
   const args = process.argv.slice(3);
   const fog = args[0] === '--fog';
-  if (fog) args.shift();
-  const { trial, d } = fog ? await fogDecision() : await tokenDecision();
+  const improv = args[0] === '--improv';
+  if (fog || improv) args.shift();
+  const { trial, d } = fog ? await fogDecision() : await tokenDecision(improv);
   const tty = process.stdin.isTTY && process.stdout.isTTY;
   const input = tty ? createInterface({ input: process.stdin, output: process.stdout }) : null;
   try {
@@ -217,7 +228,8 @@ async function tryWords() {
         (scene.mortality ? '本席角色可能死亡。' : '本席角色免于死亡。')].filter(Boolean).join('\n'));
     const words = args.join(' ') || (await input?.question('你打算怎么做？ '));
     if (!words) throw new Error('Please pass player words or run in a terminal');
-    const draft = await run('interpretPlayerWords', trial, d, words, api);
+    let draft = await run('interpretPlayerWords', trial, d, words, api);
+    if (improv && draft.choice !== 'new_plan') draft = await run('keepPlayerPlan', trial, d, draft.id);
     const meaning = {
       act: fog ? '按眼前的办法尝试' : '自己争取令牌',
       avoid: '避开危险',
@@ -227,10 +239,53 @@ async function tryWords() {
       new_plan: '这是另外的办法',
     };
     console.log('你的原话：' + draft.words + '\n主持的理解：' + meaning[draft.choice] + '。尚未执行。');
-    if (draft.choice === 'new_plan' || draft.choice === 'clarify' || !input) return;
-    const reply = (await input.question('回车保留原话；输入“执行”才按这个理解裁决：')).trim();
-    if (reply !== '执行') {
-      await run('keepPlayerPlan', trial, d, draft.id);
+    if (draft.choice !== 'new_plan') {
+      if (!input) return;
+      const reply = (await input.question('输入“换个办法”按原话另拟条件；输入“执行”接受现有理解；回车停下：')).trim();
+      if (reply === '换个办法') draft = await run('keepPlayerPlan', trial, d, draft.id);
+      else if (reply !== '执行' || draft.choice === 'clarify') return;
+    }
+    if (draft.choice === 'new_plan') {
+      const plan = await run('proposeApproach', trial, d, draft.id, api);
+      console.log('另一个办法：' + plan.goal + '。依据：' +
+        (scene.facts.find(f => f.id === plan.basisId)?.text ?? scene.title) +
+        (plan.item ? ({ sight:' 需要看清', hold:' 需要持有', touch:' 需要能接触到' }[plan.method.access] + plan.item + '。') : '') +
+        (plan.method.path === 'original' ? ' 这仍经过原处，按原行动的约定裁决。' :
+         plan.method.cue ? ' 这条路上能察觉：' + plan.method.cue + ' 将花 ' + plan.ticks + ' 格时间，按那里的既有规则裁决。' :
+        ((plan.method.evidence ? ' 绕行依据：' + scene.facts.find(f => f.id === plan.method.evidence)?.text : '') +
+          ' 放弃原行动后才试；花 ' + plan.ticks + ' 格时间，骰到 ' + plan.threshold +
+          ' 或以上成功，失败也耗时，不改变物品归属。')));
+      if (!input || (await input.question('输入“执行”才按这个办法尝试：')).trim() !== '执行') return;
+      const result = await run('playApproach', trial, d, draft.id, plan.id);
+      if (result.state !== 'ready') return console.log(result.state === 'waiting' ? '等另一席自己决定。' : '现场变了，这个办法没有执行。');
+      const view = await run('readDecisionForSeat', trial, result.decision.id, d.seat);
+      if (!view.ruling) return console.log('条件已锁定，等待之前的行动结算。');
+      console.log(view.ruling);
+      async function tell(id) {
+        try { return await run('performForSeat', trial, id, d.seat, api); }
+        catch (e) {
+          if (!/ruling saved|ruling unchanged|Failed to fetch/.test(String(e))) throw e;
+          console.log('判词已保存。这段描写暂时不能演出；不会因此重掷。');
+        }
+      }
+      const shown = await tell(result.decision.id);
+      if (!shown) return;
+      console.log(shown.prose);
+      if (!shown.opening) return;
+      console.log('接下来可以：' + shown.opening);
+      if ((await input.question('输入“跟进”查看这个办法的条件；回车留在这里：')).trim() !== '跟进') return;
+      const lead = await run('openStoryLead', trial, result.decision, api);
+      const offer = await run('readDecisionForSeat', trial, lead.id, lead.seat);
+      console.log([offer.title, '花 ' + (offer.at - view.at) + ' 格时间。',
+        offer.object && ({ touch:'需要接触', sight:'需要看清', hold:'需要持有' }[offer.object.access] + offer.object.id + '。'),
+        offer.cue, offer.cue ? '按现场既有规则裁决。' : '骰到 ' + offer.threshold + ' 或以上成功。'].filter(Boolean).join('\n'));
+      if ((await input.question('输入“执行”才行动；回车不执行：')).trim() !== '执行') return;
+      await run('actOnOffer', trial, lead.id, lead.version, lead.seat, 'act');
+      const after = await run('readDecisionForSeat', trial, lead.id, lead.seat);
+      if (!after.ruling) return console.log(after.status === 'cancelled' ? '现场条件变了，这个动作没有执行。' : '等待之前的行动结算。');
+      console.log(after.ruling);
+      const next = await tell(lead.id);
+      if (next) console.log(next.prose);
       return;
     }
     await run('confirmPlayerWords', trial, d, draft.id);
@@ -552,9 +607,95 @@ async function verify() {
       ' calls; no reroll after prose failure.',
   );
 }
+async function verifyImprov() {
+  await launch();
+  const fog = process.argv.includes('--fog');
+  const { trial, d } = fog ? await fogDecision() : await tokenDecision(true);
+  const words = fog ? '我不进白雾，我留在雾外观察白雾的边缘。' : '我不抢令牌。我想用薄纸和炭条把它的纹样拓下来，原物留在石台上。';
+  const draft = await run('interpretPlayerWords', trial, d, words, api);
+  assert.equal(draft.choice, 'new_plan');
+  const p = await run('proposeApproach', trial, d, draft.id, api);
+  assert.match(p.goal, fog ? /观察/ : /拓|纹样/);
+  assert.equal(p.item, fog ? null : '令牌');
+  assert.equal((await run('readTable', trial)).turns[0].result, undefined);
+  // Fixture-only die bytes; --try always uses real randomness. Exercise both literary outcomes on demand.
+  const fixDie = face => page.evaluate(face => {
+    const original = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = array => {
+      if (array instanceof Uint8Array && array.length === 1) { array[0] = face - 1; return array; }
+      return original(array);
+    };
+  }, Number(face));
+  const face = process.argv.find(x => /^--face=[1-6]$/.test(x))?.slice(-1);
+  const leadFace = process.argv.find(x => /^--lead-face=[1-6]$/.test(x))?.slice(-1);
+  if (face) await fixDie(face);
+  const [result, retry] = await Promise.all([0, 1].map(() => run('playApproach', trial, d, draft.id, p.id)));
+  assert.deepEqual(result, retry);
+  assert.equal(result.state, 'ready');
+  const saved = await run('readTable', trial);
+  assert.equal(saved.turns.length, 2);
+  assert.equal(saved.items[0].holder, fog ? d.seat : null);
+  const child = saved.turns[1], die = child.result.die;
+  if (face) assert.equal(die, Number(face));
+  assert.equal(child.result.code, die >= p.threshold ? 'won' : 'lost');
+  assert.equal(child.offer.at, 1 + p.ticks);
+  const shown = await run('performForSeat', trial, p.id, d.seat, api);
+  assert(shown.prose.length > 12 && shown.prose !== shown.ruling);
+  assert(!JSON.stringify(calls).includes(secret));
+  await stop();
+  await launch();
+  const n = calls.length;
+  assert.deepEqual(await run('playApproach', trial, d, draft.id, p.id), result);
+  assert.deepEqual(await run('performForSeat', trial, p.id, d.seat, api), shown);
+  assert.equal(calls.length, n);
+  const beat = (await run('readTable', trial)).turns[1].beat;
+  assert(beat.result && shown.prose.includes(beat.result));
+  const state = await run('readCurrentSeat', trial, d.seat);
+  assert(state.facts.some(f => f.id === JSON.stringify([p.id,d.seat,'result']) && f.text.includes(beat.result)));
+  if (fog) {
+    assert(saved.alive[d.seat] && !p.method.triggerId);
+    assert(calls.some(c => c.packet.methodLimit && c.packet.attempt === p.goal && c.packet.where !== '越过白雾门槛'));
+    assert(calls.some(c => c.packet.methodLimit && c.packet.goal === p.goal && c.packet.candidate));
+    assert(!shown.prose.includes('成功地跨越了白雾的门槛')); // exact rejected performance; read the new prose as well.
+    console.log(JSON.stringify({words, goal:p.goal, die, alive:true, restart:true, shown},null,2)); return;
+  }
+  let continuation = null;
+  if (shown.opening) {
+    const lead = await run('openStoryLead', trial, result.decision, api);
+    assert.deepEqual(await run('openStoryLead', trial, result.decision, api), lead);
+    const pending = await run('readDecisionForSeat', trial, lead.id, d.seat);
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.title, shown.opening.slice(3,-1));
+    assert(shown.prose.includes(beat.detail));
+    assert(pending.facts.some(f => f.text.includes(beat.detail)));
+    if (leadFace) await fixDie(leadFace);
+    await run('actOnOffer', trial, lead.id, lead.version, d.seat, 'act');
+    continuation = await run('performForSeat', trial, lead.id, d.seat, api);
+    assert(continuation.prose);
+    assert(calls.some(c => c.packet.attempt === pending.title && c.packet.witnesses.includes(beat.result)));
+    assert(calls.some(c => c.packet.goal === pending.title && c.packet.candidate));
+  } else await assert.rejects(run('openStoryLead', trial, result.decision, api), /No witnessed/);
+  const final = await run('readTable', trial);
+  assert.equal(final.turns.length, shown.opening ? 3 : 2);
+  assert.equal(final.turns[1].result.die, die);
+  assert.equal(final.items[0].holder, null);
+  if (leadFace && shown.opening) assert.equal(final.turns[2].result.die, Number(leadFace));
+  assert.deepEqual(errors, []);
+  const report = { words, classification: draft.choice, terms: p, die, dieSource: face ? 'fixture' : 'random', outcome: child.result.code,
+    shown, acceptedAction: final.turns[2]?.offer.title ?? null, leadOutcome: final.turns[2]?.result.code ?? null,
+    leadDie: final.turns[2]?.result.die ?? null, leadDieSource: leadFace ? 'fixture' : 'random',
+    continuation, calls: calls.length, restart: true };
+  await mkdir('output/story-table', { recursive: true });
+  await writeFile('output/story-table/improv-' + (live ? 'live' : 'fixture') + (face ? '-' + face : '') + '.json', JSON.stringify(report, null, 2));
+  console.log(JSON.stringify(report, null, 2));
+}
 try {
   if (interactive) await tryWords();
+  else if (process.argv.includes('--improv-check')) await verifyImprov();
   else await verify();
+} catch (error) {
+  if (process.argv.includes('--improv-check')) console.error('Synthetic probe, last requests:', calls.slice(-4));
+  throw error;
 } finally {
   await stop();
   server.closeAllConnections();

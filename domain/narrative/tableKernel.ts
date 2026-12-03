@@ -26,12 +26,13 @@ export type Profile = {
   mortal: Record<Seat, boolean>;
 };
 // Threshold is code, not a prose adjective. A seat's death permission always wins.
-const thresholds = { casual: 2, standard: 3, hard: 4, inferno: 5 };
+export const thresholds = { casual: 2, standard: 3, hard: 4, inferno: 5 };
 export type Fact = { id: string; text: string; audience: Seat | 'public' };
 // Attached to a specific decision before players can declare a move, not a bag of
 // interchangeable hazards the director may select after seeing a choice.
-export type Hazard = { id: string; decisionId: string; cue: string; consequence: 'loss' | 'death' };
-export type Item = { id: string; holder: Seat | null };
+export type Hazard = { id: string; decisionId: string; cue: string; consequence: 'loss' | 'death';
+  trigger?: string; bypassFactIds?: string[] };
+export type Item = { id: string; holder: Seat | null; sightFactId?: string };
 export type Setup = {
   profile: Profile;
   acceptedBy: Seat[];
@@ -47,17 +48,25 @@ export type Rule =
       lead: Seat;
       together: boolean;
       requiresItem?: string;
+      triggerId?: string; // An already established physical condition, not a new hazard supplied by the planner.
       certain?: 'won' | 'lost';
       victory: boolean;
     };
 export type Offer = { id: string; title: string; at: number; rule: Rule };
 export type Move = 'act' | 'withdraw' | 'block' | 'help' | 'avoid';
+export type ApproachTerms = {
+  id: string; goal: string; basisId: string | null; item: string | null;
+  threshold: number; ticks: number;
+  method?: { path: 'original' | 'alternative'; access: 'touch' | 'sight' | 'hold' | 'none'; evidence?: string; triggerId?: string; cue?: string };
+};
+export type StoryBeat = { prose: string; result?: string; detail: string | null; opening: string | null; openingId?: string; openingHazardCount?: number };
 export type WordDraft = {
   id: string;
   words: string;
   choice: Move | 'new_plan' | 'clarify' | null;
   confirmed: boolean;
   offerVersion?: number;
+  approach?: ApproachTerms;
 };
 type Intent = { seat: Seat; move: Move };
 type Outcome = {
@@ -80,6 +89,7 @@ type Round = {
   offer: Offer;
   version: number;
   profileVersion: number;
+  hazardCount?: number; // Append-only: never consider hazards authored after the turn was offered.
   required: Seat[];
   threshold: number;
   mortal: Record<Seat, boolean>;
@@ -91,6 +101,9 @@ type Round = {
   packets: Partial<Record<Seat, Packet>>;
   prose: Partial<Record<Seat, string>>;
   proseDrafts?: Partial<Record<Seat, string>>;
+  // A creative scene belongs only to this solo attempt. Model text never sets a rule or an outcome.
+  source?: { turnId: string; seat: Seat; draftId?: string; openingTerms?: ApproachTerms };
+  beat?: StoryBeat;
 };
 export type Table = Setup & {
   key: string;
@@ -127,12 +140,13 @@ export function startTable(ref: TableRef, setup: Setup): Table {
     'Invalid fact',
   );
   check(
-    setup.items.every((i) => i.holder === null || seats.includes(i.holder)),
+    setup.items.every((i) => (i.holder === null || seats.includes(i.holder)) &&
+      (i.sightFactId === undefined || setup.facts.some(f => f.id === i.sightFactId))),
     'Invalid holder',
   );
   check(
     setup.hazards.every(
-      (h) => label(h.decisionId) && label(h.cue) && ['loss', 'death'].includes(h.consequence),
+      (h) => label(h.decisionId) && label(h.cue) && ['loss', 'death'].includes(h.consequence) && validTrigger(h, setup.facts),
     ) && new Set(setup.hazards.map((h) => h.decisionId)).size === setup.hazards.length,
     'Invalid danger',
   );
@@ -193,14 +207,28 @@ function item(t: Table, id: string) {
   check(v, 'Unknown item');
   return v;
 }
-function danger(t: Table, decisionId: string) {
-  return t.hazards.find((h) => h.decisionId === decisionId);
+function validTrigger(h: Hazard, facts: Fact[]) {
+  return (h.trigger === undefined || label(h.trigger)) && (h.bypassFactIds === undefined ||
+    (label(h.trigger) && Array.isArray(h.bypassFactIds) && h.bypassFactIds.every(id => facts.some(f => f.id === id))));
+}
+export function requirementsHold(t: Table, seat: Seat, p: ApproachTerms) {
+  const canRead = (id: string) => t.facts.some(f => f.id === id && (f.audience === seat || f.audience === 'public'));
+  if (!p.method || (p.basisId && !canRead(p.basisId)) || (p.method.evidence && !canRead(p.method.evidence))) return false;
+  if (!p.item) return p.method.access === 'none';
+  const i = t.items.find(i => i.id === p.item);
+  if (!i) return false;
+  if (p.method.access === 'sight') return !!i.sightFactId && canRead(i.sightFactId);
+  return i.holder === seat || (p.method.access === 'touch' && i.holder === null);
+}
+export function offerDanger(t: Table, o: Offer) {
+  const triggerId = o.rule.kind === 'challenge' ? o.rule.triggerId : undefined;
+  return t.hazards.find(h => h.decisionId === o.id) ?? t.hazards.find(h => h.id === triggerId);
 }
 // Fixed table rule for concurrent offers, known before either seat acts.
 export const sameTimeRule = '同一时刻已摆上桌的行动，先处理可能致命的危险，再判通关，再处理普通行动；同类需要排先后时，一席先。';
 function stakes(t: Table, o: Offer, required: Seat[], mortal: Profile['mortal']) {
   if (o.rule.kind === 'challenge') {
-    const h = danger(t, o.id);
+    const h = offerDanger(t, o);
     if (h?.consequence === 'death' && required.some((s) => mortal[s])) return 0;
     if (!h && o.rule.victory && o.rule.certain !== 'lost') return 1;
   }
@@ -215,11 +243,14 @@ function wouldBackdateEnding(t: Table, o: Offer, required: Seat[], mortal: Profi
 export function establishDanger(t: Table, h: Hazard, expected: number) {
   active(t);
   check(t.version === expected, 'Stale world version');
-  check(!t.turns.some((r) => r.offer.id === h.decisionId), 'Decision already offered');
+  check(!t.turns.some(r => r.offer.id === h.decisionId || r.beat?.openingId === h.decisionId ||
+    Object.values(r.wordDrafts ?? {}).some(drafts => drafts.some(d => d.approach?.id === h.decisionId))),
+    'Decision already offered');
   check(
     label(h.id) &&
       label(h.decisionId) &&
       label(h.cue) &&
+      validTrigger(h, t.facts) &&
       ['loss', 'death'].includes(h.consequence) &&
       !t.hazards.some((x) => x.id === h.id || x.decisionId === h.decisionId),
     'Invalid or existing danger',
@@ -256,15 +287,16 @@ export function offerTurn(t: Table, input: Offer, expected: number) {
       'Invalid challenge',
     );
     check(!('hazard' in rule), 'Cannot attach hazards from an offer');
+    if (rule.triggerId !== undefined) check(offerDanger(t, input)?.id === rule.triggerId, 'Unknown or conflicting trigger');
     check(
-      rule.certain === undefined || (['won', 'lost'].includes(rule.certain) && !danger(t, input.id)),
+      rule.certain === undefined || (['won', 'lost'].includes(rule.certain) && !offerDanger(t, input)),
       'Conflicting fixed result',
     );
     if (rule.requiresItem !== undefined)
       check(item(t, rule.requiresItem).holder === rule.lead, 'Required item not held');
     required = rule.together ? [rule.lead, other(rule.lead)] : [rule.lead];
   }
-  check(rule.kind === 'challenge' || !danger(t, input.id), 'Danger bound to a different rule');
+  check(rule.kind === 'challenge' || !offerDanger(t, input), 'Danger bound to a different rule');
   check(
     Number.isSafeInteger(input.at) && required.every((s) => t.alive[s] && input.at >= t.times[s]),
     'Unavailable seat or stale story time',
@@ -284,6 +316,7 @@ export function offerTurn(t: Table, input: Offer, expected: number) {
     offer: structuredClone(input),
     version: ++t.version,
     profileVersion: t.profileVersion,
+    hazardCount: t.hazards.length,
     required,
     threshold: thresholds[t.profile.difficulty],
     mortal: { ...t.profile.mortal },
@@ -321,13 +354,15 @@ export function seatView(t: Table, id: string, s: Seat) {
     ruling: packet?.ruling,
     status: r.status,
     waitingForEarlier: !!r.waitingForEarlier,
-    cue: danger(t, id)?.cue,
+    cue: offerDanger(t, r.offer)?.cue,
     threshold: r.threshold,
     mortality: r.mortal[s],
   };
   if (r.status === 'pending' || r.status === 'locked') {
     const { facts, holdings, condition } = currentSeatState(t, s);
-    return { ...decision, status: r.status, facts, holdings, condition };
+    const p = sourceTerms(t, r);
+    return { ...decision, status: r.status, facts, holdings, condition,
+      ...(p?.item ? { object: { id: p.item, access: p.method?.access } } : {}) };
   }
   if (r.status === 'cancelled') return { ...decision, status: r.status };
   check(packet, 'Missing frozen seat packet');
@@ -409,7 +444,17 @@ function cancel(r: Round) {
   delete r.waitingForEarlier;
   r.status = 'cancelled';
 }
+export function sourceTerms(t: Table, r: Round) {
+  const s = r.source;
+  return s?.draftId ? findRound(t, s.turnId).wordDrafts?.[s.seat]?.find(d => d.id === s.draftId)?.approach : s?.openingTerms;
+}
 function settleLocked(t: Table, r: Round, roll: () => number): Outcome | undefined {
+  if (r.source && attemptingChallenge(r)) {
+    const seat = r.source.seat, plan = sourceTerms(t, r);
+    if (!plan || plan.id !== r.offer.id || !requirementsHold(t, seat, plan)) {
+      cancel(r); t.version++; return;
+    }
+  }
   // Recheck the locked terms: a pending offer may have gained mortality, or predate this guard.
   if (attemptingChallenge(r) && wouldBackdateEnding(t, r.offer, r.required, r.mortal)) {
     cancel(r);
@@ -443,7 +488,7 @@ function settleLocked(t: Table, r: Round, roll: () => number): Outcome | undefin
     if (choice(rule.lead) === 'avoid') out.code = 'avoided';
     else if (choice(other(rule.lead)) === 'block') out.code = 'blocked';
     else {
-      const hazard = danger(t, id);
+      const hazard = offerDanger(t, r.offer);
       if (!hazard && !rule.certain) {
         const face = roll();
         check(Number.isInteger(face) && face >= 1 && face <= 6, 'Invalid die');

@@ -1,5 +1,27 @@
 # AetherOS Progress
 
+## 2026-12-03 · The director's invitation is an action, not a shortcut (#22)
+
+“Record the rubbing” is now the same text in the pending offer, settled seat packet, writer request and blind reader request. Opening an invitation checks the same item, evidence, trigger and effort constraints as a player's method; only the seat's next confirmation acts. Both paths recheck the bound conditions at settlement. An old unchecked pending invitation cannot roll; a completed old scene is not rewritten.
+
+The IndexedDB fixture plays the outside observation before publishing its invitation: entering the fog is lethal without a die, watching from outside is playable, an unsupported detour fails, the witnessed bridge works, and touching a peer-held lamp cannot succeed. The Chrome fixture checks actual model-request goals after restart. The original unedited readings and the new same-prompt recording scene are kept together in [the review samples](docs/STORY_IMPROV_BLIND_SAMPLES.md).
+
+## 2026-12-03 · Free methods must still obey the world (#22)
+
+- Replayed the two review counterexamples on the previous candidate: the singer survived the original deadly crossing, and an omitted item let a rubbing succeed after the other seat acquired it. The IndexedDB regression now checks the original joint ruling, a genuinely witnessed bypass, uncertainty without withdrawal, contact vs. witnessed sight, and a separate established trigger reached from a different offer.
+- A host may give an append-only hazard a physical trigger and pre-existing bypass fact IDs. New offers remember how many hazards existed before players spoke; recasting a move cannot invent a trap retroactively. For old saves an ID-only hazard still protects its original offer; it does not magically acquire a world map. Sight requires a host-established, seat-visible fact that the object remains readable even while held; a past glimpse alone is not such a condition.
+- A decisive scene must survive blind readback as its actual outcome. The same write stores its visible performance, the seat’s concrete result, and any separate observation. No mandatory hook or investigative turn. [Two synthetic, unedited author-run samples and their separate answer key](docs/STORY_IMPROV_BLIND_SAMPLES.md); model quality is for the reviewer to judge.
+
+## 2026-12-02 · Playing an unlisted approach (stacked on the two-seat kernel)
+
+Original prompt: let the host understand a new method, agree on its conditions, adjudicate once, and tell a scene the player can actually follow. The local text trial is the consumer; no island, phone UI, Life or relationship-memory writes.
+
+- A proposal points back to the player's stored words and a visible scene or observation. An object must still be accessible after the original move settles. Confirmation releases only this seat's original move; a waiting joint decision can resume with the same confirmation without rerolling.
+- A local challenge locks the proposed threshold and time cost. Regardless of prose, the kernel is the only writer of its die, outcome, registered ownership, mortality and terminal state. A writer and a separate blind read can publish a seat-private literary scene and witnessed detail. A semantic objection permits one rewrite; invalid or unapproved text does not become a witnessed scene. The optional follow-up investigates that detail, it does not automatically enact the suggested future.
+- `verify:story-table` includes a separate orbital-signal case using the production IndexedDB adapter. The Chrome `--improv-check` exercises the token case with an isolated stored profile. Add `--live` to use the real local model and `--face=1` or `--face=6` to compare the two initial rulings. Generated samples and counts stay in ignored `output/story-table/`.
+- The small local model can misread prose or write an uninteresting hook. General fiction quality, long-range recall, and an actual two-player island session are not established here.
+- Local Chrome + Ollama (`qwen2.5:3b`): for each of the two fixed initial dice, the model identified the off-menu intent, proposed a threshold of five and two ticks, and told both the original scene and a subsequent investigation across a process restart (six HTTP requests per two-scene sample). On the failure path the smudged marks led to ash; on the successful path the rubbing led to a question about its ink. The token never changed hands. The investigation die was not fixed.
+
 ## 2026-12-02 · First executable story-table slice (local, isolated)
 
 Original prompt: freeze the overall design; validate four referee seams and eight
