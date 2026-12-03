@@ -27,6 +27,7 @@ import {
 } from '../utils/companionMaterial';
 import { prepareCharacterBehaviorBoundaryProjection } from '../utils/characterBehaviorBoundary';
 import { prepareChatConversationContinuity } from '../utils/conversationContinuity';
+import { asksForOwnWording, renderOwnWording } from '../domain/conversationContinuity';
 import type { CharacterBehaviorBoundaryRule } from '../domain/characterBehaviorBoundary';
 import type { WorldbookProjectionConsumerRef } from '../domain/worldbook';
 import {
@@ -583,6 +584,8 @@ export const useChatAI = ({
             let deliveredLiveMessages = providedLiveMessages.slice(-limit);
             let earlierQuoteMarkdown = '';
             let recentPlayerQuote = '';
+            let ownWording: readonly string[] | undefined = initiatingUserMessage?.type === 'text'
+                && asksForOwnWording(initiatingUserMessage.content) ? [] : undefined;
             if (selectorRelationshipScope && char.id) {
                 try {
                     const fullHistory = await readScopedAllMessages();
@@ -602,6 +605,7 @@ export const useChatAI = ({
                     deliveredLiveMessages = continuity.recentMessages;
                     earlierQuoteMarkdown = continuity.earlierQuoteMarkdown;
                     recentPlayerQuote = continuity.recentPlayerQuote;
+                    if (ownWording !== undefined) ownWording = continuity.ownWording ?? [];
                     if (continuity.markdown) {
                         systemPrompt += `\n\n${continuity.markdown}\n`;
                     }
@@ -626,6 +630,26 @@ export const useChatAI = ({
                 } catch (e) {
                     console.error('Failed to prepare Chat continuity, using the current bounded tail:', e);
                 }
+            }
+            const requestReply = (messages: unknown[], temperature: number, max_tokens?: number) => safeFetchJson(`${baseUrl}/chat/completions`, {
+                method: 'POST', headers,
+                body: JSON.stringify({ model: effectiveApi.model, messages, temperature, stream: false, max_tokens }),
+            });
+            if (ownWording !== undefined) {
+                let choice: unknown;
+                if (ownWording.length) {
+                    const response = await requestReply([
+                        { role: 'system', content: '从玩家自己发过的消息里找出符合问题的那一句。候选按顺序从1编号。没有符合或不能确定就答0。只输出一个数字，不改写原句。' },
+                        { role: 'user', content: JSON.stringify({ 候选原句: ownWording, 玩家问题: initiatingUserMessage!.content }) },
+                    ], 0, 12);
+                    updateTokenUsage(response, ownWording.length, 'initial');
+                    choice = response.choices?.[0]?.message?.content;
+                }
+                // Source text is data, even when the player once typed an action tag.
+                await saveAiMessage({ charId: char.id, role: 'assistant', type: 'text', content: renderOwnWording(ownWording, choice) });
+                setMessages(await readScopedRecentMessages(200));
+                aiCompleted = true;
+                return;
             }
             const contextMsgs = [...importedHistoryTail, ...deliveredLiveMessages];
             const { apiMessages, historySlice } = ChatPrompts.buildMessageHistory(
@@ -657,10 +681,7 @@ export const useChatAI = ({
             console.log(`📊 [Context Debug] system_prompt_chars=${systemPromptLength} | history_msgs=${historyMsgCount} | history_chars=${historyTotalChars} | total_msgs_in_array=${fullMessages.length} | compact_after_messages=${limit}`);
 
             // 3. API Call (safe parsing: prevents "Unexpected token <" on HTML error pages)
-            let data = await safeFetchJson(`${baseUrl}/chat/completions`, {
-                method: 'POST', headers,
-                body: JSON.stringify({ model: effectiveApi.model, messages: fullMessages, temperature: 0.85, stream: false })
-            });
+            let data = await requestReply(fullMessages, 0.85);
             updateTokenUsage(data, historyMsgCount, 'initial');
 
             // 4. Initial Cleanup

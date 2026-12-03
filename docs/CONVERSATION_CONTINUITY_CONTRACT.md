@@ -12,6 +12,15 @@ and the capsule is always rebuildable from them.
 
 ## Chat Runtime
 
+When a player explicitly asks for their own earlier wording, Chat searches only their original text:
+the already-delivered recent Chat window, plus the existing bounded earlier window **only if enabled**.
+A literal topic match can suggest up to three lines within the existing character budget. The ordinary
+foreground model picks a line number (or zero) instead of writing a reply. Chat displays the selected
+source text directly, outside the action parser. No matches require no foreground call; an ambiguous
+or invalid choice does not turn a summary or the character's words into a quotation.
+This is a narrow Chinese wording lookup, not a transcript browser or a general semantic search.
+Asking what happened next still uses ordinary free-form Chat.
+
 Chat now uses three separate layers:
 
 1. the exact relationship's complete source messages remain in IndexedDB and

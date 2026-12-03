@@ -1,5 +1,25 @@
 # AetherOS Progress
 
+## 2026-12-03 Chat: ask for my exact words, or carry on the story
+
+Mobile-sized Chrome / local Qwen2.5 14B, synthetic East Gate chat: after 32 intervening turns,
+the baseline attributed “注意安全，多加小心” to the player. Merely asking for verbatim output still
+let the model rearrange the real sentence. Chat now lets the model choose the source, not edit it.
+
+| Ordinary Chat action | Visible result in the browser |
+| --- | --- |
+| Ask how I greeted you at the East Gate; earlier recall on | “从都城东门一别，离开你一阵子了，你还好吗？” (the original, punctuation intact) |
+| Same request; earlier recall off | Says it cannot recall the wording; does not invent dialogue |
+| Ask about my recent sentence about the protruding nail; earlier recall off | Returns the recent player message exactly |
+| Ask for my words about the empty basket; only the character mentioned it | No attribution to the player |
+| Invite a continuation after the farewell, recall on and off | Continues with the guard's patrol; ordinary free-form request in both cases |
+| Ask what the herb was called | Existing ordinary fact recall still delivers the mint exchange |
+
+The seven sends used isolated browser storage, the same source rows and the same model-made
+compaction summary. The successful East Gate selection used one 117-input-token foreground
+request; the no-source case needed none. The existing summary request is separate. Source
+matching remains lexical; a matching topic is not a guarantee that the model chose the intended line.
+
 ## 2026-12-01 Chat recall after a correction
 
 A misdated exhibition in an automatically generated continuity summary reproduced a player-visible wrong answer. The optional earlier-quote path now checks the summary against a delivered correction about the same subject and detail. If the player changes that detail again in recent chat, a short follow-up about the named subject can cite the newer original message alongside the question.

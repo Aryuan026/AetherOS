@@ -12,6 +12,8 @@ import {
   CHAT_EARLIER_QUOTE_SCAN_MAX_VISITS,
   CONVERSATION_TOKEN_ESTIMATOR_ID,
   EMPTY_EARLIER_QUOTE_SELECTION,
+  asksForOwnWording,
+  selectOwnWording,
   buildConversationContinuitySummaryPrompt,
   createConversationContinuityId,
   earlierQuoteCutoff,
@@ -52,6 +54,7 @@ export interface EarlierQuoteRecallWindow {
 }
 
 export interface PreparedChatConversationContinuity {
+  readonly ownWording?: readonly string[];
   readonly recentMessages: Message[];
   readonly capsule?: ConversationContinuityCapsule;
   readonly markdown: string;
@@ -404,6 +407,14 @@ export const prepareChatConversationContinuity = async (input: {
     }
   }
   const earlierQuoteCandidates = earlierQuoteWindow?.turns ?? [];
+  const current = scopedLiveMessages.find(m => m.id === input.currentUserMessageId);
+  const wordingQuery = current?.role === 'user' && current.type === 'text' && asksForOwnWording(current.content)
+    ? originalChatProviderText(current.content) : '';
+  const ownWordingFor = (recent: readonly Message[]) => wordingQuery && current
+    ? selectOwnWording(wordingQuery, [
+        ...(earlierQuoteEnabled ? earlierQuoteCandidates.flatMap(t => t.messages) : []), ...recent,
+      ].filter(m => m.id < current.id && isEarlierQuoteRecallMessage(m, input.scope, input.hideBeforeMessageId)))
+    : undefined;
   const earlierQuoteTruncatedBy: BoundedMessageScanTruncation = (
     earlierQuoteWindow?.truncatedBy ?? 'none'
   );
@@ -419,7 +430,7 @@ export const prepareChatConversationContinuity = async (input: {
   const earlierQuoteFor = (
     deliveredMessages: readonly Message[],
   ): EarlierConversationQuoteSelection => {
-    if (!earlierQuoteEnabled || !earlierQuoteQuery.trim() || earlierQuoteCandidates.length === 0) {
+    if (wordingQuery || !earlierQuoteEnabled || !earlierQuoteQuery.trim() || earlierQuoteCandidates.length === 0) {
       return EMPTY_EARLIER_QUOTE_SELECTION;
     }
     try {
@@ -462,6 +473,7 @@ export const prepareChatConversationContinuity = async (input: {
     const earlierQuote = earlierQuoteFor(scopedLiveMessages);
     return {
       recentMessages: [...scopedLiveMessages],
+      ownWording: ownWordingFor(scopedLiveMessages),
       markdown: '',
       earlierQuoteMarkdown: earlierQuote.markdown,
       recentPlayerQuote: '',
@@ -486,6 +498,7 @@ export const prepareChatConversationContinuity = async (input: {
     const earlierQuote = earlierQuoteFor(scopedLiveMessages);
     return {
       recentMessages: [...scopedLiveMessages],
+      ownWording: ownWordingFor(scopedLiveMessages),
       markdown: '',
       earlierQuoteMarkdown: earlierQuote.markdown,
       recentPlayerQuote: '',
@@ -545,6 +558,7 @@ export const prepareChatConversationContinuity = async (input: {
     const recentPlayerQuote = recentPlayerQuoteFor(earlierQuote, plan.recentMessages);
     return {
       recentMessages: [...plan.recentMessages],
+      ownWording: ownWordingFor(plan.recentMessages),
       capsule,
       markdown: continuityProjection(capsule, earlierQuote),
       earlierQuoteMarkdown: earlierQuote.markdown,
@@ -573,6 +587,7 @@ export const prepareChatConversationContinuity = async (input: {
     const recentPlayerQuote = recentPlayerQuoteFor(earlierQuote, fallbackMessages);
     return {
       recentMessages: fallbackMessages,
+      ownWording: ownWordingFor(fallbackMessages),
       capsule: fallbackCapsule,
       markdown: continuityProjection(fallbackCapsule, earlierQuote),
       earlierQuoteMarkdown: earlierQuote.markdown,
