@@ -1,5 +1,11 @@
 # AetherOS Progress
 
+## 2026-12-03 · The director's invitation is an action, not a shortcut (#22)
+
+“Record the rubbing” is now the same text in the pending offer, settled seat packet, writer request and blind reader request. Opening an invitation checks the same item, evidence, trigger and effort constraints as a player's method; only the seat's next confirmation acts. Both paths recheck the bound conditions at settlement. An old unchecked pending invitation cannot roll; a completed old scene is not rewritten.
+
+The IndexedDB fixture plays the outside observation before publishing its invitation: entering the fog is lethal without a die, watching from outside is playable, an unsupported detour fails, the witnessed bridge works, and touching a peer-held lamp cannot succeed. The Chrome fixture checks actual model-request goals after restart. The original unedited readings and the new same-prompt recording scene are kept together in [the review samples](docs/STORY_IMPROV_BLIND_SAMPLES.md).
+
 ## 2026-12-03 · Free methods must still obey the world (#22)
 
 - Replayed the two review counterexamples on the previous candidate: the singer survived the original deadly crossing, and an omitted item let a rubbing succeed after the other seat acquired it. The IndexedDB regression now checks the original joint ruling, a genuinely witnessed bypass, uncertainty without withdrawal, contact vs. witnessed sight, and a separate established trigger reached from a different offer.

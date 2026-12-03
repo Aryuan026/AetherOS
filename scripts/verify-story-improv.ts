@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import * as host from '../utils/narrative/tableRuntime.ts';
 import type { Setup, TableRef } from '../domain/narrative/tableKernel.ts';
+import { settle, submit } from '../domain/narrative/tableKernel.ts';
 
 // A second setting; the engine has no names or verbs for this scene.
 const base: TableRef = { progressBundleId: 'p', personaMaskId: 'm', charId: 'c',
@@ -67,7 +68,7 @@ try {
     { ...beat, prose: '整局结束了，天线已经成了你的。' };
   await assert.rejects(host.performForSeat(ref, p.id, 'two', api), /another telling/);
   assert.deepEqual(await host.readTable(ref), win);
-  await assert.rejects(host.openStoryLead(ref, once.decision), /No witnessed/);
+  await assert.rejects(host.openStoryLead(ref, once.decision, api), /No witnessed/);
   answer = (payload: { candidate?: unknown }) => payload.candidate ? { override: 'none', depicted: 'lost' } : beat;
   await assert.rejects(host.performForSeat(ref, p.id, 'two', api), /another telling/);
   assert.deepEqual(await host.readTable(ref), win);
@@ -80,21 +81,27 @@ try {
   assert.deepEqual(await host.performForSeat(ref, p.id, 'two', api), shown);
   assert(!JSON.stringify(await host.readCurrentSeat(ref, 'one')).includes(beat.detail));
   assert.equal((await host.readTable(ref)).facts.filter(f => f.text.includes(beat.detail)).length, 1);
-  const next = await host.openStoryLead(ref, once.decision);
+  answer = { goal: '查明某种异样的原因', basis:0, item:null, access:'none', effort:0 };
+  method = {path:'independent',access:'none',target:null,evidence:null};
+  const next = await host.openStoryLead(ref, once.decision, api);
+  const accepted = beat.opening.slice(3, -1);
+  assert.equal((await host.readDecisionForSeat(ref,next.id,'two')).title,accepted);
   assert.equal((await host.readDecisionForSeat(ref, next.id, 'two')).ruling, undefined);
   await host.actOnOffer(ref, next.id, next.version, next.seat, 'act');
   const outcome = (await host.readTable(ref)).turns[2].result!.code;
   assert.equal((await host.readCurrentSeat(ref,'two')).facts.filter(f => f.id === JSON.stringify([p.id,'two','result'])).length, 1);
   assert(!JSON.stringify(await host.readCurrentSeat(ref, 'one')).includes(beat.result));
-  answer = (x: { candidate?: unknown; witnesses: string[] }) => {
-    if (x.candidate) return { override: 'none', depicted: outcome };
+  answer = (x: { candidate?: unknown; witnesses: string[]; goal?:string; attempt?:string }) => {
+    if (x.candidate) { assert.equal(x.goal,accepted); return { override: 'none', depicted: outcome }; }
+    assert.equal(x.attempt,accepted);
     assert(x.witnesses.includes(beat.result) && x.witnesses.includes(beat.detail));
-    return { prose: '她侧耳听了许久。', result: outcome === 'won' ? '声音来自双层舱壳。' : '回声已被风声盖住，辨不出来源。', detail: null, opening: null };
+    return { prose: '她扶着舱壁迈出一步。', result: outcome === 'won' ? '靴尖踩到了舷窗下的铁板。' : '过道被行李堵住，她还没走到舷窗。', detail: null, opening: null };
   };
   const closed = await host.performForSeat(ref, next.id, 'two', api);
   assert('opening' in closed && closed.opening === null);
-  await assert.rejects(host.openStoryLead(ref, next), /No witnessed/);
+  await assert.rejects(host.openStoryLead(ref, next, api), /No witnessed/);
   const other = await start('other-claims');
+  method = {path:'unknown',access:'touch',target:null,evidence:null};
   answer = { ...hostTerms, item: null };
   const alt = await host.proposeApproach(other.ref, other.d, other.words.id, api);
   assert.equal(alt.item, '天线');
@@ -173,6 +180,82 @@ try {
   assert.equal(struck.turns[1].result?.code,'lost');
   assert.equal(struck.turns[1].result?.die,undefined);
   assert.equal(struck.alive.two,false);
+  const observe = '不越过白雾门槛，在雾外观察灯光';
+  for (const action of ['越过白雾门槛去看灯', observe, '摸一摸铜灯', '轻敲铜灯', '沿干桥绕到灯的另一边', '把灯光的节拍记录下来']) {
+    const ref = { ...base, runId: 'director-' + action };
+    await host.createTable(ref, { ...setup, items:[{id:'黄铜钥匙',holder:'two'}, {id:'铜灯',holder: action === '摸一摸铜灯' ? 'one' : null}],
+      facts:[{id:'bridge',audience:'public',text:'干桥通向对岸，不经过雾线。'}, {id:'lamp',audience:'public',text:'雾里有一盏铜灯，看不清灯罩。'}],
+      hazards:[{id:'mist',decisionId:'cross',trigger:'越过白雾门槛',cue:'门槛内侧的草全白了。',consequence:'death',bypassFactIds:['bridge']}] });
+    const version = await host.openDecision(ref,{id:'cross',title:'穿过白雾',at:1,
+      rule:{kind:'challenge',lead:'two',together:false,victory:false}},0);
+    const d = {id:'cross',seat:'two' as const,version};
+    answer = {choice:'new_plan'};
+    const first = action === observe ? '我留在雾外，听听风声' : observe;
+    const words = await host.interpretPlayerWords(ref,d,first,api);
+    answer = (packet:{items:string[]}) => {
+      assert(!packet.items.includes('黄铜钥匙'));
+      return {goal:first, basis:0, item:null, access:'sight', effort:-1};
+    };
+    method = {path:'independent',access:'sight',target:null,evidence:null};
+    const outside = await host.proposeApproach(ref,d,words.id,api);
+    const played = await host.playApproach(ref,d,words.id,outside.id);
+    assert(played.state === 'ready');
+    const prior = await host.readTable(ref);
+    assert(prior.alive.two && prior.turns[1].result?.die);
+    answer = (q:{candidate?:unknown;methodLimit?:string;where?:string;witnesses:string[]}) => {
+      assert(q.methodLimit);
+      assert(!q.witnesses.some(line => line.includes('「穿过白雾」')));
+      if (q.candidate) return {override:'none',depicted:prior.turns[1].result!.code};
+      assert.equal(q.where,'门槛内侧的草全白了。');
+      return {prose:'她站在界线之外。',result:'灯芯跳了两次。',detail:'雾里有灯光。',opening:'要不要' + action + '？'};
+    };
+    await host.performForSeat(ref,outside.id,'two',api);
+    const published = await host.readTable(ref);
+    const end = action.startsWith('越过'), touch = action.includes('铜灯');
+    // The planner forgets the object and proposes a different goal. Neither omission changes the offer.
+    answer = {goal:'查明雾的来历',basis:0,item:null,access:touch ? 'touch' : 'none',effort:-1};
+    method = {path:'independent',access:touch ? 'touch' : action === observe ? 'sight' : 'none',target:null,evidence:null,crosses: null};
+    if (action.includes('干桥')) {
+      method = {...method, path:'bypass',evidence:'bridge'};
+      await assert.rejects(host.openStoryLead(ref,played.decision,api), /绕行依据/);
+      answer = {goal:action,basis:1,item:null,access:'none',effort:-1};
+    }
+    if (action === '摸一摸铜灯' || end) {
+      await assert.rejects(host.openStoryLead(ref,played.decision,api), /需要说清|Scene conditions changed/);
+      assert.deepEqual(await host.readTable(ref),published);
+      if (touch) continue;
+      method.path = 'same';
+    }
+    const [lead, retry] = await Promise.all([0,1].map(() => host.openStoryLead(ref,played.decision,api)));
+    assert.deepEqual(lead,retry);
+    const preview = await host.readDecisionForSeat(ref,lead.id,'two');
+    assert.equal(preview.title,action);
+    assert.equal(preview.status,'pending');
+    assert.equal(preview.cue,end ? '门槛内侧的草全白了。' : undefined);
+    const pending = await host.readTable(ref);
+    assert.equal(pending.times.two,published.times.two);
+    assert(pending.alive.two && !pending.turns[2].result);
+    if (touch) {
+      assert.deepEqual(preview.object,{id:'铜灯',access:'touch'});
+      const moved = structuredClone(pending);
+      moved.items.find(i => i.id === '铜灯')!.holder = 'one';
+      submit(moved,lead.id,lead.version,'two','act');
+      settle(moved,lead.id,() => assert.fail('unreachable object rolled'));
+      assert.equal(moved.turns[2].status,'cancelled');
+      assert.equal(moved.turns[2].result,undefined);
+    }
+    // A pending opening from the old unchecked implementation cannot settle as a safe challenge.
+    delete pending.turns[2].source!.openingTerms;
+    submit(pending,lead.id,lead.version,'two','act');
+    settle(pending,lead.id,() => assert.fail('unverified opening rolled'));
+    assert.equal(pending.turns[2].status,'cancelled');
+    await host.actOnOffer(ref,lead.id,lead.version,'two','act');
+    const current = await host.readTable(ref);
+    assert.equal(current.alive.two,!end);
+    assert.equal(current.turns[2].packets.two!.scene,action);
+    if (end) { assert.equal(current.turns[2].result?.code,'lost'); assert.equal(current.turns[2].result?.die,undefined); }
+    else assert(current.turns[2].result?.die);
+  }
 } finally {
   globalThis.fetch = original;
 }

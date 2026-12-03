@@ -26,7 +26,7 @@ export type Profile = {
   mortal: Record<Seat, boolean>;
 };
 // Threshold is code, not a prose adjective. A seat's death permission always wins.
-const thresholds = { casual: 2, standard: 3, hard: 4, inferno: 5 };
+export const thresholds = { casual: 2, standard: 3, hard: 4, inferno: 5 };
 export type Fact = { id: string; text: string; audience: Seat | 'public' };
 // Attached to a specific decision before players can declare a move, not a bag of
 // interchangeable hazards the director may select after seeing a choice.
@@ -59,7 +59,7 @@ export type ApproachTerms = {
   threshold: number; ticks: number;
   method?: { path: 'original' | 'alternative'; access: 'touch' | 'sight' | 'hold' | 'none'; evidence?: string; triggerId?: string; cue?: string };
 };
-export type StoryBeat = { prose: string; result?: string; detail: string | null; opening: string | null; openingId?: string };
+export type StoryBeat = { prose: string; result?: string; detail: string | null; opening: string | null; openingId?: string; openingHazardCount?: number };
 export type WordDraft = {
   id: string;
   words: string;
@@ -102,7 +102,7 @@ type Round = {
   prose: Partial<Record<Seat, string>>;
   proseDrafts?: Partial<Record<Seat, string>>;
   // A creative scene belongs only to this solo attempt. Model text never sets a rule or an outcome.
-  source?: { turnId: string; seat: Seat; draftId?: string };
+  source?: { turnId: string; seat: Seat; draftId?: string; openingTerms?: ApproachTerms };
   beat?: StoryBeat;
 };
 export type Table = Setup & {
@@ -360,7 +360,9 @@ export function seatView(t: Table, id: string, s: Seat) {
   };
   if (r.status === 'pending' || r.status === 'locked') {
     const { facts, holdings, condition } = currentSeatState(t, s);
-    return { ...decision, status: r.status, facts, holdings, condition };
+    const p = sourceTerms(t, r);
+    return { ...decision, status: r.status, facts, holdings, condition,
+      ...(p?.item ? { object: { id: p.item, access: p.method?.access } } : {}) };
   }
   if (r.status === 'cancelled') return { ...decision, status: r.status };
   check(packet, 'Missing frozen seat packet');
@@ -442,10 +444,13 @@ function cancel(r: Round) {
   delete r.waitingForEarlier;
   r.status = 'cancelled';
 }
+export function sourceTerms(t: Table, r: Round) {
+  const s = r.source;
+  return s?.draftId ? findRound(t, s.turnId).wordDrafts?.[s.seat]?.find(d => d.id === s.draftId)?.approach : s?.openingTerms;
+}
 function settleLocked(t: Table, r: Round, roll: () => number): Outcome | undefined {
-  if (r.source?.draftId) {
-    const { turnId, seat, draftId } = r.source;
-    const plan = findRound(t, turnId).wordDrafts?.[seat]?.find(d => d.id === draftId)?.approach;
+  if (r.source && attemptingChallenge(r)) {
+    const seat = r.source.seat, plan = sourceTerms(t, r);
     if (!plan || plan.id !== r.offer.id || !requirementsHold(t, seat, plan)) {
       cancel(r); t.version++; return;
     }
