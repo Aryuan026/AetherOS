@@ -126,6 +126,21 @@ export const isHistoricalContextMessage = (
     || message.metadata?.source === 'history_import_tail'
 );
 
+export const isEarlierQuoteRecallMessage = (
+  message: Message,
+  scope: MessageRelationshipScope,
+  hideBeforeMessageId?: number,
+): boolean => (
+  !isHistoricalContextMessage(message)
+  && !message.groupId
+  && messageMatchesRelationshipScope(message, scope)
+  && message.metadata?.hidden !== true
+  && message.metadata?.proactiveHint !== true
+  && message.metadata?.source !== 'date'
+  && message.metadata?.source !== 'call'
+  && (!hideBeforeMessageId || message.id >= hideBeforeMessageId)
+);
+
 export const sameMessageRelationshipScope = (
     left: MessageRelationshipScope,
     right: MessageRelationshipScope,

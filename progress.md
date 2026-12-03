@@ -20,6 +20,16 @@ compaction summary. The successful East Gate selection used one 117-input-token 
 request; the no-source case needed none. The existing summary request is separate. Source
 matching remains lexical; a matching topic is not a guarantee that the model chose the intended line.
 
+PR #25 follow-up: a mobile-sized Chrome regression held the chooser response open while a second
+IndexedDB operation edited, restored, or deleted the source (or deleted the question). No stale quote
+was written. With the source unchanged, the visible bubble matched its literal body before and after
+reload, including `[[ACTION:喝茶]]`, `[聊天]`, `%%BILINGUAL%%` and `<语音>回家啦</语音>`. With voice
+enabled the quote sent no automatic speech request. Manually choosing “转换语音” sent the full
+quotation to the test sink rather than just the embedded voice tag; ordinary auto-voice still ran.
+Reproduce with `node scripts/browser/verify-chat-own-wording.mjs` (Chrome and Playwright Core;
+`AETHEROS_CHROME` and `AETHEROS_PLAYWRIGHT_MODULE` can override their locations). The delayed
+selector is a test double, not a second model call. Mixed quote/story requests remain a follow-up.
+
 ## 2026-12-01 Chat recall after a correction
 
 A misdated exhibition in an automatically generated continuity summary reproduced a player-visible wrong answer. The optional earlier-quote path now checks the summary against a delivered correction about the same subject and detail. If the player changes that detail again in recent chat, a short follow-up about the named subject can cite the newer original message alongside the question.

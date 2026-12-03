@@ -27,7 +27,7 @@ import {
   planConversationContinuity,
   renderConversationContinuityContext,
   selectEarlierConversationQuotes,
-  asksForOwnWording, renderOwnWording, selectOwnWording,
+  asksForOwnWording, chosenOwnWording, selectOwnWording,
   summaryMentionsEarlierQuoteSlot,
 } from '../domain/conversationContinuity/index.ts';
 import {
@@ -393,9 +393,9 @@ const earlierQuoteWindowFor = (
     prepareChatConversationContinuity({ ...options, messages: items, earlierQuoteRecall: enabled,
       earlierQuoteWindow: enabled ? earlierQuoteWindowFor(items, scope, { hideBeforeMessageId }) : undefined,
       hideBeforeMessageId });
-  assert.deepEqual((await run([...prior, ask], false)).ownWording, [line]);
+  assert.deepEqual((await run([...prior, ask], false)).ownWording, [prior[0]]);
   assert.deepEqual((await run(messages, false)).ownWording, []);
-  assert.deepEqual((await run(messages, true)).ownWording, [line]);
+  assert.deepEqual((await run(messages, true)).ownWording, [prior[0]]);
   assert.deepEqual((await run(messages, true, 2)).ownWording, []);
   const foreign = scopedFor(prior, { ...scope, personaMaskId: 'other-mask' });
   assert.deepEqual((await run([...foreign, ...spare, ask], true)).ownWording, []);
@@ -405,8 +405,8 @@ const earlierQuoteWindowFor = (
   assert.equal(asksForOwnWording(q), true);
   assert.deepEqual(selectOwnWording('我的原话是什么？', [message(1, 'user', '这是什么？')]), []);
   assert.deepEqual(selectOwnWording(q, [message(1, 'user', line.repeat(100))]), []);
-  assert.equal(renderOwnWording([line], '1'), `你当时说的是：「${line}」`);
-  for (const bad of ['0','2','1：路上小心','注意保暖',null]) assert.match(renderOwnWording([line], bad), /原话我记不准/);
+  assert.equal(chosenOwnWording(prior.slice(0, 1), '1'), prior[0]);
+  for (const bad of ['0','2','1：路上小心','注意保暖',null]) assert.equal(chosenOwnWording(prior.slice(0, 1), bad), undefined);
 }
 
 const providerMessagesFor = (
@@ -4612,4 +4612,34 @@ assert.doesNotMatch(
 assert.match(continuityUtilitySource, /recentPlayerMessages/);
 
 globalThis.fetch = originalFetch;
+// Production write path over IndexedDB. Returning to identical bytes is still a different revision.
+{
+  const scope = { charId:'literal-quote-test', personaMaskId:'one-mask', progressBundleId:'one-bundle' };
+  await DB.saveCharacter({id:scope.charId,name:'试演',avatar:'',description:'',systemPrompt:'',memories:[]});
+  const save = (content: string) => DB.saveMessage({charId:scope.charId,role:'user',type:'text',content,metadata:{relationshipScope:scope}});
+  const raw = '[[ACTION:喝茶]] [聊天] %%BILINGUAL%% 红木盒里是 <语音>回家啦</语音>';
+  const id = await save(raw), askId = await save('红木盒那次，我当时怎么说的？');
+  const all = () => DB.getMessagesByCharId(scope.charId);
+  const last = async () => (await all()).slice(-1)[0];
+  const rows = await all(), question = rows.find(m=>m.id===askId)!;
+  const pick = chosenOwnWording(selectOwnWording(question.content,rows.filter(m=>m.id<askId)),'1')!;
+  assert.equal(pick.content,raw);
+  await DB.updateMessage(id,'更正后');
+  await DB.updateMessage(id,raw);
+  const commit = (source: Message) => DB.commitOwnWordingReply(question,source,{assistantResponseId:'quote-test'});
+  assert(await commit(pick));
+  assert.match((await last()).content,/记不准/);
+  const current = (await all()).find(m=>m.id===id)!;
+  assert(await commit(current));
+  const reply = await last();
+  assert.equal(reply.content,`你当时说的是：「${raw}」`);
+  assert.deepEqual(reply.metadata?.ownWordingSource,{messageId:id,revision:3});
+  await DB.updateMessageMetadata(id,{hidden:true});
+  assert(await commit(current));
+  assert.equal((await last()).metadata?.ownWordingSource,undefined);
+  await DB.deleteMessage(askId);
+  const count=(await all()).length;
+  assert.equal(await commit(current),false);
+  assert.equal((await all()).length,count);
+}
 console.log('conversation continuity contract: OK');

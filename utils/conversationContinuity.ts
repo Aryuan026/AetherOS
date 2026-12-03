@@ -33,6 +33,7 @@ import {
 } from '../domain/conversationContinuity/index.ts';
 import {
   isHistoricalContextMessage,
+  isEarlierQuoteRecallMessage,
   messageMatchesRelationshipScope,
   originalChatProviderText,
 } from './messageContext.ts';
@@ -54,7 +55,7 @@ export interface EarlierQuoteRecallWindow {
 }
 
 export interface PreparedChatConversationContinuity {
-  readonly ownWording?: readonly string[];
+  readonly ownWording?: readonly Message[];
   readonly recentMessages: Message[];
   readonly capsule?: ConversationContinuityCapsule;
   readonly markdown: string;
@@ -225,21 +226,6 @@ const messagesThrough = (messages: readonly Message[], throughMessageId: number)
 
 const turnsAfter = (turns: readonly ConversationTurn[], throughMessageId: number): ConversationTurn[] => (
   turns.filter(turn => turn.lastMessageId > throughMessageId)
-);
-
-const isEarlierQuoteRecallMessage = (
-  message: Message,
-  scope: HistoryScope,
-  hideBeforeMessageId?: number,
-): boolean => (
-  !isHistoricalContextMessage(message)
-  && !message.groupId
-  && messageMatchesRelationshipScope(message, scope)
-  && message.metadata?.hidden !== true
-  && message.metadata?.proactiveHint !== true
-  && message.metadata?.source !== 'date'
-  && message.metadata?.source !== 'call'
-  && (!hideBeforeMessageId || message.id >= hideBeforeMessageId)
 );
 
 export const buildEarlierQuoteRecallTurns = (input: {

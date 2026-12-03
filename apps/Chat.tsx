@@ -617,11 +617,12 @@ const Chat: React.FC = () => {
     };
 
     const handleManualTts = async (msg: Message, autoTriggered = false) => {
-        if (!char) return;
+        const literalQuote = !!msg.metadata?.ownWordingSource;
+        if (!char || (autoTriggered && literalQuote)) return;
         if (voiceDataMap[msg.id] || voiceLoading.has(msg.id)) return;
 
         // Check if message contains a <语音> tag (AI chose to send voice)
-        const voiceTagContent = extractVoiceTag(msg.content);
+        const voiceTagContent = literalQuote ? null : extractVoiceTag(msg.content);
 
         // Auto-TTS: only generate voice when AI explicitly used <语音> tag
         if (autoTriggered && !voiceTagContent) return;
@@ -657,7 +658,7 @@ const Chat: React.FC = () => {
                 }
             } else {
                 // Manual TTS (long-press): no <语音> tag, use old behavior with translation
-                originalText = cleanTextForTts(msg.content);
+                originalText = literalQuote ? msg.content : cleanTextForTts(msg.content);
                 if (!originalText || originalText.length < 2) return;
                 spokenText = originalText;
                 if (voiceLang) {

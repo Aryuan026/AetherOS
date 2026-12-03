@@ -1055,32 +1055,31 @@ export const asksForOwnWording = (raw: string): boolean => {
   });
 };
 
-export const selectOwnWording = (query: string, rows: readonly Message[]): string[] => {
+export const selectOwnWording = (query: string, rows: readonly Message[]): Message[] => {
   // Score the topic, not ubiquitous question words such as “原话是什么”.
   const topic = earlierQuoteClauses(query).map(clause => clause.split(OWN_WORDING, 1)[0]).join(' ')
     .replace(/想看看|的时候|当时|之前|到底|那次|那天|怎么说的|那句话|还记得|帮我找找|请问/g, ' ');
   const words = new Set(topic.toLowerCase().match(/[\p{L}\p{N}]+/gu));
   const terms = extractMemorySearchTerms(topic).filter(term => term.length >= 3 || words.has(term));
   let best = 0;
-  const matches = new Set<string>();
+  const matches = new Map<string, Message>();
   for (const message of rows) {
     if (message.role !== 'user' || message.type !== 'text') continue;
-    const text = originalChatProviderText(message.content);
+    const text = message.content;
     if (!text.trim() || asksForOwnWording(text)) continue;
     const lower = text.toLowerCase();
     const score = terms.reduce((n, term) => lower.includes(term) ? n + term.length : n, 0);
     if (!score || score < best) continue;
     if (score > best) { best = score; matches.clear(); }
-    matches.add(text);
+    if (!matches.has(text)) matches.set(text, message);
   }
-  const lines = [...matches];
-  return lines.length <= CHAT_EARLIER_QUOTE_MAX_TURNS && JSON.stringify(lines).length <= CHAT_EARLIER_QUOTE_MAX_CHARS ? lines : [];
+  return matches.size <= CHAT_EARLIER_QUOTE_MAX_TURNS && JSON.stringify([...matches.keys()]).length <= CHAT_EARLIER_QUOTE_MAX_CHARS
+    ? [...matches.values()] : [];
 };
 
-export function renderOwnWording(lines: readonly string[], choice: unknown): string {
+export function chosenOwnWording(lines: readonly Message[], choice: unknown): Message | undefined {
   const index = typeof choice === 'string' ? choice.trim() : '';
-  const source = /^[1-9]\d*$/.test(index) ? lines[Number(index) - 1] : undefined;
-  return source ? `你当时说的是：「${source}」` : '那句原话我记不准了。你还记得当时提过什么吗？';
+  return /^[1-9]\d*$/.test(index) ? lines[Number(index) - 1] : undefined;
 }
 
 export const selectEarlierConversationQuotes = (input: QuoteSelectionInput): EarlierConversationQuoteSelection => {

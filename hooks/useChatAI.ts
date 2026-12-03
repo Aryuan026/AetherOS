@@ -27,7 +27,7 @@ import {
 } from '../utils/companionMaterial';
 import { prepareCharacterBehaviorBoundaryProjection } from '../utils/characterBehaviorBoundary';
 import { prepareChatConversationContinuity } from '../utils/conversationContinuity';
-import { asksForOwnWording, renderOwnWording } from '../domain/conversationContinuity';
+import { asksForOwnWording, chosenOwnWording } from '../domain/conversationContinuity';
 import type { CharacterBehaviorBoundaryRule } from '../domain/characterBehaviorBoundary';
 import type { WorldbookProjectionConsumerRef } from '../domain/worldbook';
 import {
@@ -385,18 +385,18 @@ export const useChatAI = ({
         const historyTailBatchIds = [...new Set(importedHistoryMessages
             .map(message => message.metadata?.historyBatchId)
             .filter((batchId): batchId is string => typeof batchId === 'string' && batchId.length > 0))];
+        const responseMetadata = {
+            temporalClass: 'live' as const,
+            relationshipScope: initiatingRelationshipScope || null,
+            historyTailContinuation: importedHistoryMessages.length > 0 || undefined,
+            historyTailBatchIds: historyTailBatchIds.length > 0 ? historyTailBatchIds : undefined,
+            assistantResponseId,
+        };
         const saveAiMessage = (
             message: Omit<Message, 'id' | 'timestamp'> & { timestamp?: number },
         ): Promise<number> => DB.saveMessage({
             ...message,
-            metadata: {
-                ...(message.metadata || {}),
-                temporalClass: 'live',
-                relationshipScope: initiatingRelationshipScope || null,
-                historyTailContinuation: importedHistoryMessages.length > 0 || undefined,
-                historyTailBatchIds: historyTailBatchIds.length > 0 ? historyTailBatchIds : undefined,
-                assistantResponseId,
-            },
+            metadata: { ...message.metadata, ...responseMetadata },
         });
 
         // Keep the Service Worker alive while we make potentially long AI calls
@@ -584,7 +584,7 @@ export const useChatAI = ({
             let deliveredLiveMessages = providedLiveMessages.slice(-limit);
             let earlierQuoteMarkdown = '';
             let recentPlayerQuote = '';
-            let ownWording: readonly string[] | undefined = initiatingUserMessage?.type === 'text'
+            let ownWording: readonly Message[] | undefined = initiatingUserMessage?.type === 'text'
                 && asksForOwnWording(initiatingUserMessage.content) ? [] : undefined;
             if (selectorRelationshipScope && char.id) {
                 try {
@@ -635,20 +635,19 @@ export const useChatAI = ({
                 method: 'POST', headers,
                 body: JSON.stringify({ model: effectiveApi.model, messages, temperature, stream: false, max_tokens }),
             });
-            if (ownWording !== undefined) {
+            if (ownWording !== undefined && initiatingUserMessage) {
                 let choice: unknown;
                 if (ownWording.length) {
                     const response = await requestReply([
                         { role: 'system', content: '从玩家自己发过的消息里找出符合问题的那一句。候选按顺序从1编号。没有符合或不能确定就答0。只输出一个数字，不改写原句。' },
-                        { role: 'user', content: JSON.stringify({ 候选原句: ownWording, 玩家问题: initiatingUserMessage!.content }) },
+                        { role: 'user', content: JSON.stringify({ 候选原句: ownWording.map(m => m.content), 玩家问题: initiatingUserMessage.content }) },
                     ], 0, 12);
                     updateTokenUsage(response, ownWording.length, 'initial');
                     choice = response.choices?.[0]?.message?.content;
                 }
                 // Source text is data, even when the player once typed an action tag.
-                await saveAiMessage({ charId: char.id, role: 'assistant', type: 'text', content: renderOwnWording(ownWording, choice) });
+                aiCompleted = await DB.commitOwnWordingReply(initiatingUserMessage, chosenOwnWording(ownWording, choice), responseMetadata);
                 setMessages(await readScopedRecentMessages(200));
-                aiCompleted = true;
                 return;
             }
             const contextMsgs = [...importedHistoryTail, ...deliveredLiveMessages];

@@ -1442,6 +1442,8 @@ export interface MessageMetadata extends Record<string, any> {
     dateSessionId?: string;
     callSessionId?: string;
     dailyArchiveRevision?: number;
+    /** Literal quotation, not assistant-authored markup. Scope is the enclosing reply's scope. */
+    ownWordingSource?: { messageId: number; revision: number };
     historyTailContinuation?: boolean;
     historyTailBatchIds?: string[];
     assistantResponseId?: string;
