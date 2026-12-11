@@ -739,10 +739,12 @@
   user deletes only some assistant segments, the app should update that
   message's content; only fully selected or user-message units should delete the
   whole message record.
-- `见面记录` list cards should expose favorite and delete actions. Deleting a
-  record deletes the whole date-message session; deleting the newest session may
-  also clear that character's unfinished `savedDateState` to prevent test scraps
-  from reappearing as resumable progress.
+- Resume, ordinary turns (including rerolls), and history use the same exact
+  relationship and `dateSessionId`. A real overnight break does not split or
+  advance a fictional meeting. Keep the original message timestamps. Only old
+  scoped messages without a meeting ID use opening markers and a 30-minute gap.
+- `见面记录` favorites and deletion target the whole selected meeting; clear the
+  unfinished save only if both its relationship and its meeting ID match.
 - Heavy plot, long timeline continuity, and mainline pressure should move to a
   future `世界旅行` / plot-travel surface that emits timeline summaries for the
   narrative DM.
