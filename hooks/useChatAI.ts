@@ -613,6 +613,7 @@ export const useChatAI = ({
                         + ` delivered_msgs=${continuity.diagnostic.deliveredMessageCount}`
                         + ` summary_passes=${continuity.diagnostic.summaryPasses}`
                         + ` fallback=${continuity.diagnostic.fallback}`
+                        + ` unavailable_sources=${continuity.diagnostic.unavailableSources.join(',') || 'none'}`
                         + ` earlier_quote_weeks=${continuity.diagnostic.earlierQuoteWeeks}`
                         + ` earlier_quote_scan_msgs=${continuity.diagnostic.earlierQuoteScannedMessages}`
                         + ` earlier_quote_scan_chars=${continuity.diagnostic.earlierQuoteScannedChars}`
