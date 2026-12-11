@@ -188,6 +188,12 @@ assert.doesNotMatch(providerTranscript, /用户第 [12] 轮/);
 assert.match(providerTranscript, /用户第 3 轮/);
 assert.match(providerTranscript, /用户第 12 轮/);
 
+const originalSaveAsset = DB.saveAssetRaw;
+let capsuleWrites = 0;
+DB.saveAssetRaw = async (id, data) => {
+  capsuleWrites++;
+  return originalSaveAsset(id, data);
+};
 const second = await prepareChatConversationContinuity({
   scope,
   messages: twelveTurns,
@@ -200,7 +206,8 @@ const second = await prepareChatConversationContinuity({
 });
 assert.equal(fetchCount, 1, 'unchanged compacted prefix must reuse the existing capsule');
 assert.equal(second.diagnostic.usedExistingCapsule, true);
-assert.equal(second.capsule?.summary, first.capsule?.summary);
+assert.deepEqual(second.capsule, first.capsule);
+assert.equal(capsuleWrites, 0, 'a validated unchanged prefix must not refresh the asset');
 
 const fourteenTurns = turnsFixture(14);
 const third = await prepareChatConversationContinuity({
@@ -234,6 +241,8 @@ const fourth = await prepareChatConversationContinuity({
 });
 assert.equal(fetchCount, 3);
 assert.equal(fourth.diagnostic.usedExistingCapsule, false);
+assert.equal(capsuleWrites, 2, 'both the advanced frontier and the edited source must persist');
+DB.saveAssetRaw = originalSaveAsset;
 assert.match(fetchPrompts[2], /第一轮已经由玩家改正/);
 assert.doesNotMatch(fetchPrompts[2], /便签版本 2/);
 
@@ -512,6 +521,47 @@ for (const boundary of [
   '不得写回记忆真相',
 ]) {
   assert.ok(enabled.earlierQuoteMarkdown.includes(boundary), boundary);
+}
+
+// Independent storage failures must retain the other source in the actual provider projection.
+{
+  const opts = {
+    scope: enabledScope, messages: scopedFor(quoteMessages, enabledScope),
+    promptText: '角色底板', messageLimit: 30, apiConfig, userName: '玩家', characterName: '角色',
+    earlierQuoteRecall: true,
+  };
+  const readAsset = DB.getAssetRaw, readWindow = DB.getBoundedRecentMessagesByCharId;
+  const unreadable = async () => { throw new DOMException('Synthetic read failure', 'NotReadableError'); };
+  const calls = quoteFetchCount;
+  try {
+    DB.getAssetRaw = unreadable;
+    const quoteOnly = await prepareChatConversationContinuity({
+      ...opts, earlierQuoteWindow: earlierQuoteWindowFor(opts.messages, enabledScope),
+    });
+    assert.deepEqual(quoteOnly.diagnostic.unavailableSources, ['capsule']);
+    assert(quoteOnly.diagnostic.fallback);
+    assert.equal(quoteOnly.markdown, '');
+    assert.match(JSON.stringify(providerMessagesFor(quoteOnly).messages), /蓝色文件夹/);
+    DB.getBoundedRecentMessagesByCharId = unreadable;
+    const neither = await prepareChatConversationContinuity(opts);
+    assert.deepEqual(neither.diagnostic.unavailableSources, ['earlier_quotes', 'capsule']);
+    assert.match(JSON.stringify(providerMessagesFor(neither).messages), /你还记得手术记录和复查记录吗/);
+    DB.getAssetRaw = readAsset;
+    const capsuleOnly = await prepareChatConversationContinuity(opts);
+    assert.deepEqual(capsuleOnly.diagnostic.unavailableSources, ['earlier_quotes']);
+    assert.equal(capsuleOnly.earlierQuoteMarkdown, '');
+    assert.equal(capsuleOnly.markdown, enabled.markdown);
+    assert.deepEqual(capsuleOnly.capsule, enabled.capsule);
+    DB.getBoundedRecentMessagesByCharId = readWindow;
+    const empty = await prepareChatConversationContinuity(opts);
+    assert.deepEqual(empty.diagnostic.unavailableSources, []);
+    assert.equal(empty.diagnostic.earlierQuoteWindowRead, true);
+    assert.equal(empty.diagnostic.earlierQuoteScannedMessages, 0);
+    assert.equal(quoteFetchCount, calls, 'unavailable storage must not trigger a model retry');
+  } finally {
+    DB.getAssetRaw = readAsset;
+    DB.getBoundedRecentMessagesByCharId = readWindow;
+  }
 }
 
 const enabledProvider = providerMessagesFor(enabled);

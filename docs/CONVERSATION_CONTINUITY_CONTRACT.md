@@ -41,6 +41,12 @@ round. A failed summary never deletes or rewrites source messages. Chat then
 uses the last valid capsule plus its unsummarized delta, or the pre-existing
 bounded raw tail when no valid capsule exists.
 
+A valid capsule with the same source fingerprint and coverage is reused without
+a write or timestamp change. If its asset cannot be read, Chat keeps the bounded
+raw tail and eligible earlier quotes and leaves the asset untouched. A failed
+quote-window read still permits the normal capsule. Local diagnostics name
+unavailable sources separately from a successful lookup with zero matches.
+
 Capsules are stored as local derived assets under an exact
 `progressBundleId + personaMaskId + charId` scope. They travel in whole-device
 backup through the existing asset store, but source fingerprints invalidate and

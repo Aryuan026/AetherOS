@@ -51,6 +51,8 @@ export interface EarlierQuoteRecallWindow {
   readonly windowRead: boolean;
 }
 
+type ContinuitySource = 'earlier_quotes' | 'capsule';
+
 export interface PreparedChatConversationContinuity {
   readonly recentMessages: Message[];
   readonly capsule?: ConversationContinuityCapsule;
@@ -69,6 +71,7 @@ export interface PreparedChatConversationContinuity {
     readonly compactedThroughMessageId?: number;
     readonly usedExistingCapsule: boolean;
     readonly fallback: boolean;
+    readonly unavailableSources: readonly ContinuitySource[];
     readonly earlierQuoteWeeks: number;
     readonly earlierQuoteWindowRead: boolean;
     readonly earlierQuoteScannedMessages: number;
@@ -384,6 +387,7 @@ export const prepareChatConversationContinuity = async (input: {
       && isEarlierQuoteRecallMessage(message, input.scope, input.hideBeforeMessageId)
     ))
     : [];
+  const unavailableSources: ContinuitySource[] = [];
   let earlierQuoteWindow = earlierQuoteEnabled ? input.earlierQuoteWindow : undefined;
   let earlierQuoteWindowRead = Boolean(earlierQuoteWindow?.windowRead);
   if (earlierQuoteEnabled && !earlierQuoteWindow && earlierQuoteQuery.trim()) {
@@ -397,6 +401,7 @@ export const prepareChatConversationContinuity = async (input: {
         hideBeforeMessageId: input.hideBeforeMessageId,
       });
     } catch (error) {
+      unavailableSources.push('earlier_quotes');
       console.warn(
         '[Chat Continuity] Earlier quote window unavailable; keeping the normal path:',
         error,
@@ -442,10 +447,49 @@ export const prepareChatConversationContinuity = async (input: {
   };
   const earlierQuoteResult = (selection: EarlierConversationQuoteSelection) => ({
     ...earlierQuoteDiagnostic,
+    unavailableSources,
     earlierQuoteTurns: selection.turns.length,
     earlierQuoteChars: selection.renderedChars,
   });
-  const storedCapsule = await loadChatContinuityCapsule(input.scope);
+  const withoutCapsule = (recentMessages: Message[], fallback: boolean): PreparedChatConversationContinuity => {
+    const earlierQuote = earlierQuoteFor(recentMessages);
+    const recentPlayerQuote = recentPlayerQuoteFor(earlierQuote, recentMessages);
+    return {
+      recentMessages,
+      markdown: '',
+      earlierQuoteMarkdown: earlierQuote.markdown,
+      recentPlayerQuote,
+      diagnostic: {
+        estimatorId: CONVERSATION_TOKEN_ESTIMATOR_ID,
+        trigger: plan.trigger,
+        estimatedInputTokens: plan.estimatedInputTokens,
+        rawMessageCount: scopedLiveMessages.length,
+        deliveredMessageCount: recentMessages.length,
+        summaryPasses: 0,
+        usedExistingCapsule: false,
+        fallback,
+        recentPlayerQuoteChars: recentPlayerQuote.length,
+        ...earlierQuoteResult(earlierQuote),
+      },
+    };
+  };
+
+  let storedCapsule: ConversationContinuityCapsule | null;
+  try {
+    storedCapsule = await loadChatContinuityCapsule(input.scope);
+  } catch (error) {
+    unavailableSources.push('capsule');
+    console.warn('[Chat Continuity] Capsule read failed; using the bounded tail and available quotes:', error);
+    return withoutCapsule(scopedLiveMessages.slice(-Math.max(1, input.messageLimit)), true);
+  }
+  if (plan.trigger === 'none') {
+    if (storedCapsule) await deleteChatContinuityCapsule(input.scope);
+    return withoutCapsule(scopedLiveMessages, false);
+  }
+  const targetMessages = plan.compactableMessages;
+  const targetThroughMessageId = targetMessages[targetMessages.length - 1]?.id;
+  if (!targetThroughMessageId) return withoutCapsule(scopedLiveMessages, false);
+
   const storedSourceMessages = storedCapsule
     ? messagesThrough(scopedLiveMessages, storedCapsule.throughMessageId)
     : [];
@@ -456,53 +500,6 @@ export const prepareChatConversationContinuity = async (input: {
     summarizedMessages: storedSourceMessages,
   });
   const validStoredCapsule = storedCapsuleIsValid ? storedCapsule! : undefined;
-
-  if (plan.trigger === 'none') {
-    if (storedCapsule) await deleteChatContinuityCapsule(input.scope);
-    const earlierQuote = earlierQuoteFor(scopedLiveMessages);
-    return {
-      recentMessages: [...scopedLiveMessages],
-      markdown: '',
-      earlierQuoteMarkdown: earlierQuote.markdown,
-      recentPlayerQuote: '',
-      diagnostic: {
-        estimatorId: CONVERSATION_TOKEN_ESTIMATOR_ID,
-        trigger: 'none',
-        estimatedInputTokens: plan.estimatedInputTokens,
-        rawMessageCount: scopedLiveMessages.length,
-        deliveredMessageCount: scopedLiveMessages.length,
-        summaryPasses: 0,
-        usedExistingCapsule: false,
-        fallback: false,
-        recentPlayerQuoteChars: 0,
-        ...earlierQuoteResult(earlierQuote),
-      },
-    };
-  }
-
-  const targetMessages = [...plan.compactableMessages];
-  const targetThroughMessageId = targetMessages[targetMessages.length - 1]?.id;
-  if (!targetThroughMessageId) {
-    const earlierQuote = earlierQuoteFor(scopedLiveMessages);
-    return {
-      recentMessages: [...scopedLiveMessages],
-      markdown: '',
-      earlierQuoteMarkdown: earlierQuote.markdown,
-      recentPlayerQuote: '',
-      diagnostic: {
-        estimatorId: CONVERSATION_TOKEN_ESTIMATOR_ID,
-        trigger: plan.trigger,
-        estimatedInputTokens: plan.estimatedInputTokens,
-        rawMessageCount: scopedLiveMessages.length,
-        deliveredMessageCount: scopedLiveMessages.length,
-        summaryPasses: 0,
-        usedExistingCapsule: false,
-        fallback: false,
-        recentPlayerQuoteChars: 0,
-        ...earlierQuoteResult(earlierQuote),
-      },
-    };
-  }
 
   let summary = validStoredCapsule?.summary || '';
   const deltaTurns = validStoredCapsule
@@ -529,18 +526,21 @@ export const prepareChatConversationContinuity = async (input: {
     }
 
     if (!summary) throw new Error('聊天接续便签为空');
-    const capsule: ConversationContinuityCapsule = {
+    const fingerprint = fingerprintConversationMessages(targetMessages);
+    const reuse = summaryPasses === 0 && validStoredCapsule?.throughMessageId === targetThroughMessageId
+      && validStoredCapsule.sourceFingerprint === fingerprint;
+    const capsule: ConversationContinuityCapsule = reuse ? validStoredCapsule : {
       schemaVersion: 1,
       id: capsuleAssetId(input.scope),
       scope: { ...input.scope },
       surface: 'chat',
       summary,
       throughMessageId: targetThroughMessageId,
-      sourceFingerprint: fingerprintConversationMessages(targetMessages),
+      sourceFingerprint: fingerprint,
       promptVersion: CHAT_CONTINUITY_PROMPT_VERSION,
       updatedAt: input.now ?? Date.now(),
     };
-    await saveChatContinuityCapsule(capsule);
+    if (!reuse) await saveChatContinuityCapsule(capsule);
     const earlierQuote = earlierQuoteFor(plan.recentMessages);
     const recentPlayerQuote = recentPlayerQuoteFor(earlierQuote, plan.recentMessages);
     return {
