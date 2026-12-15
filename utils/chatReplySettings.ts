@@ -12,6 +12,8 @@ export interface ChatRelationshipSettingsV1 {
     version: typeof CHAT_RELATIONSHIP_SETTINGS_VERSION;
     scope: MessageRelationshipScope;
     replyMode: ChatReplyMode;
+    actionNarration: boolean;
+    splitBubbles: boolean;
     updatedAt: number;
 }
 
@@ -33,6 +35,8 @@ export const createDefaultChatRelationshipSettings = (
     version: CHAT_RELATIONSHIP_SETTINGS_VERSION,
     scope: { ...scope },
     replyMode: DEFAULT_CHAT_REPLY_MODE,
+    actionNarration: false,
+    splitBubbles: false,
     updatedAt: now,
 });
 
@@ -53,6 +57,8 @@ const normalizeStoredSettings = (
     return {
         ...fallback,
         replyMode: normalizeChatReplyMode(candidate.replyMode),
+        actionNarration: candidate.actionNarration === true,
+        splitBubbles: candidate.splitBubbles === true,
         updatedAt: Number(candidate.updatedAt) || fallback.updatedAt,
     };
 };
@@ -66,12 +72,14 @@ export const loadChatRelationshipSettings = async (
 
 export const saveChatRelationshipSettings = async (
     scope: MessageRelationshipScope,
-    updates: Pick<ChatRelationshipSettingsV1, 'replyMode'>,
+    updates: Pick<ChatRelationshipSettingsV1, 'replyMode' | 'actionNarration' | 'splitBubbles'>,
 ): Promise<ChatRelationshipSettingsV1> => {
     const next: ChatRelationshipSettingsV1 = {
         version: CHAT_RELATIONSHIP_SETTINGS_VERSION,
         scope: { ...scope },
         replyMode: normalizeChatReplyMode(updates.replyMode),
+        actionNarration: updates.actionNarration === true,
+        splitBubbles: updates.splitBubbles === true,
         updatedAt: Date.now(),
     };
     await DB.saveAssetRaw(getChatRelationshipSettingsAssetId(scope), next);

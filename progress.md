@@ -1,5 +1,23 @@
 # AetherOS Progress
 
+## 2026-12-15 Frameless narration
+
+- Split narration now uses unboxed 13 px text aligned to each speaker’s dialogue, with tighter vertical spacing. Local uploaded wallpapers use a small in-memory brightness map. Built-in and unreadable backgrounds use the default slate ink. Recognition, settings, original messages and model inputs are unchanged.
+- Verified with synthetic Chat messages in Chrome at 390 × 844 and 360 × 800. Checked the default, dark, light and patterned backgrounds, speaker alignment, wrapping, standalone actions, scrolling between light and dark areas, copying and turning both options off. No font download is needed.
+
+## 2026-12-15 Split Chat bubbles
+
+- Extend the current single-bubble presentation with an independent, default-off option in the same relationship settings. MessageItem can separate paragraphs and place enabled narration between speech bubbles.
+- Preserve one row, one set of actions and the same original records. No model, storage key, cross-app or delivery changes.
+- Passed `verify:chat-reply-mode` and `verify:health`. In Chrome at 390 × 844, five synthetic messages rendered as five bubbles by default, seven with paragraph splitting, and nine plus three separate cues with both options. Copy from a later bubble or cue preserved the full text. Reload, disabling, switching masks, translation, quote placement, fenced code and long links were checked, including a 360 × 740 viewport.
+
+## 2026-12-15 Optional Chat action narration
+
+- Goal and phase: make naturally written parenthetical actions easier to read in ordinary Chat. The existing relationship settings and single response bubble are the baseline.
+- Change and consumer: a default-off display preference for the current bundle, mask and character. MessageItem styles clear action or scene cues inside the same bubble. Ambiguous notes stay literal.
+- Boundaries: no changes to prompts, message content, history, memory, voice, calls or dates. Recognition is heuristic. Unfamiliar phrasing can stay inline.
+- Verified with `verify:chat-reply-mode`, `verify:health` and an isolated Chrome session at 390 × 844. Nine synthetic messages stayed in nine bubbles with eight cues. Checked original copy, IndexedDB readback, reload, cancel, switching off and switching masks. A separate 16-message sample kept quoted text, inline code and ordinary notes intact. The last message stayed visible at the bottom and scrolling up before a toggle retained the reading position in that sample.
+
 ## 2026-12-01 Chat recall after a correction
 
 A misdated exhibition in an automatically generated continuity summary reproduced a player-visible wrong answer. The optional earlier-quote path now checks the summary against a delivered correction about the same subject and detail. If the player changes that detail again in recent chat, a short follow-up about the named subject can cite the newer original message alongside the question.
