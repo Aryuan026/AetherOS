@@ -45,6 +45,7 @@ import {
 } from '../utils/messageContext';
 import { DEFAULT_CHAT_REPLY_MODE } from '../utils/chatReplyMode';
 import {
+    type ChatRelationshipSettingsV1,
     loadChatRelationshipSettings,
     saveChatRelationshipSettings,
 } from '../utils/chatReplySettings';
@@ -200,6 +201,7 @@ const Chat: React.FC = () => {
     const [newCategoryName, setNewCategoryName] = useState('');
 
     const scrollRef = useRef<HTMLDivElement>(null);
+    const atChatEnd = useRef(true);
     const lastMsgIdRef = useRef<number | null>(null);
     const scrollThrottleRef = useRef(0);
     const visibleCountRef = useRef(30);
@@ -217,8 +219,9 @@ const Chat: React.FC = () => {
     const [settingsEarlierQuoteRecall, setSettingsEarlierQuoteRecall] = useState(false);
     const [settingsEarlierQuoteWeeks, setSettingsEarlierQuoteWeeks] = useState(1);
     const [settingsHideSysLogs, setSettingsHideSysLogs] = useState(false);
-    const [chatReplyMode, setChatReplyMode] = useState<ChatReplyMode>(DEFAULT_CHAT_REPLY_MODE);
+    const [savedSettings, setSavedSettings] = useState<ChatRelationshipSettingsV1>();
     const [settingsReplyMode, setSettingsReplyMode] = useState<ChatReplyMode>(DEFAULT_CHAT_REPLY_MODE);
+    const [settingsNarration, setSettingsNarration] = useState(false);
     const [preserveContext, setPreserveContext] = useState(true); 
     const [selectedMessage, setSelectedMessage] = useState<Message | null>(null);
     const [selectedEmoji, setSelectedEmoji] = useState<Emoji | null>(null);
@@ -304,24 +307,26 @@ const Chat: React.FC = () => {
     const aiVisibleEmojis = emojiScope.emojis;
     const hiddenCategoryIds = emojiScope.hiddenCategoryIds;
 
+    const currentSettings = savedSettings && importedHistoryScope
+        && sameMessageRelationshipScope(savedSettings.scope, importedHistoryScope) ? savedSettings : undefined;
+    const chatReplyMode = currentSettings?.replyMode ?? DEFAULT_CHAT_REPLY_MODE;
+    const actionNarration = currentSettings?.actionNarration === true;
+
     useEffect(() => {
         let cancelled = false;
-        if (!importedHistoryScope) {
-            setChatReplyMode(DEFAULT_CHAT_REPLY_MODE);
-            setSettingsReplyMode(DEFAULT_CHAT_REPLY_MODE);
-            return () => { cancelled = true; };
-        }
+        setSavedSettings(undefined);
+        setSettingsReplyMode(DEFAULT_CHAT_REPLY_MODE);
+        setSettingsNarration(false);
+        if (!importedHistoryScope) return;
         void loadChatRelationshipSettings(importedHistoryScope)
             .then(settings => {
                 if (cancelled) return;
-                setChatReplyMode(settings.replyMode);
+                setSavedSettings(settings);
                 setSettingsReplyMode(settings.replyMode);
+                setSettingsNarration(settings.actionNarration);
             })
             .catch(error => {
                 console.warn('[ChatSettings] Failed to load relationship settings:', error);
-                if (cancelled) return;
-                setChatReplyMode(DEFAULT_CHAT_REPLY_MODE);
-                setSettingsReplyMode(DEFAULT_CHAT_REPLY_MODE);
             });
         return () => { cancelled = true; };
     }, [
@@ -904,6 +909,12 @@ const Chat: React.FC = () => {
         }
     }, [messages, activeCharacterId, selectionMode]);
 
+    // Reflow may add lines without changing any message IDs.
+    useLayoutEffect(() => {
+        const pane = scrollRef.current;
+        if (pane && atChatEnd.current) pane.scrollTop = pane.scrollHeight;
+    }, [actionNarration]);
+
     useEffect(() => {
         if (isTyping && scrollRef.current && !selectionMode) {
             const now = Date.now();
@@ -1146,6 +1157,7 @@ const Chat: React.FC = () => {
 
     const openChatSettings = () => {
         setSettingsReplyMode(chatReplyMode);
+        setSettingsNarration(actionNarration);
         setSettingsEarlierQuoteRecall(char?.earlierQuoteRecallEnabled === true);
         setSettingsEarlierQuoteWeeks(normalizeEarlierQuoteWeeks(char?.earlierQuoteRecallWeeks));
         setModalType('chat-settings');
@@ -1346,10 +1358,11 @@ const Chat: React.FC = () => {
             return;
         }
         try {
-            await saveChatRelationshipSettings(importedHistoryScope, {
+            const saved = await saveChatRelationshipSettings(importedHistoryScope, {
                 replyMode: settingsReplyMode,
+                actionNarration: settingsNarration,
             });
-            setChatReplyMode(settingsReplyMode);
+            setSavedSettings(saved);
             setModalType('none');
             addToast('设置已保存', 'success');
         } catch (error) {
@@ -1799,6 +1812,7 @@ const Chat: React.FC = () => {
                 settingsEarlierQuoteWeeks={settingsEarlierQuoteWeeks} setSettingsEarlierQuoteWeeks={setSettingsEarlierQuoteWeeks}
                 settingsHideSysLogs={settingsHideSysLogs} setSettingsHideSysLogs={setSettingsHideSysLogs}
                 settingsReplyMode={settingsReplyMode} setSettingsReplyMode={setSettingsReplyMode}
+                settingsNarration={settingsNarration} setSettingsNarration={setSettingsNarration}
                 preserveContext={preserveContext} setPreserveContext={setPreserveContext}
                 editContent={editContent} setEditContent={setEditContent}
                 archivePrompts={archivePrompts} selectedPromptId={selectedPromptId} setSelectedPromptId={setSelectedPromptId}
@@ -1872,6 +1886,9 @@ const Chat: React.FC = () => {
 
             <div
                 ref={scrollRef}
+                onScroll={({ currentTarget: pane }) => {
+                    atChatEnd.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 2;
+                }}
                 className="relative flex-1 overflow-y-auto overflow-x-hidden pt-8 pb-3 no-scrollbar"
                 style={chatScrollStyle}
             >
@@ -1926,6 +1943,7 @@ const Chat: React.FC = () => {
                             isSelected={presentationSourceIds.every(id => selectedMsgIds.has(id))}
                             onToggleSelect={() => toggleMessageSelection(presentationSourceIds)}
                             translationEnabled={translationEnabled && m.type === 'text' && m.role === 'assistant'}
+                            actionNarration={actionNarration}
                             isShowingTarget={showingTargetIds.has(m.id)}
                             onTranslateToggle={handleTranslateToggle}
                             voiceData={voiceDataMap[m.id]}

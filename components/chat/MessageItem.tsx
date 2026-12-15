@@ -8,6 +8,7 @@ import { getChatBubbleContainerStyle } from './ChatConstants';
 import AvatarWithFrame from '../common/AvatarWithFrame';
 import { DIALOG_VISUAL_RULES } from './dialogVisualRules';
 import { cleanCallKeepsakeLine } from '../../utils/callTranscript';
+import { splitChatNarration } from '../../utils/chatNarration';
 import { SHELL_APP_HEADER_CONTENT_TOP } from '../shell/shellLayout';
 
 // --- Forward Card with expand/collapse ---
@@ -207,6 +208,7 @@ interface MessageItemProps {
     isVoicePlaying?: boolean;
     onPlayVoice?: () => void;
     // Chat layout customization
+    actionNarration?: boolean;
     avatarShape?: 'circle' | 'rounded' | 'square';
     avatarSize?: 'small' | 'medium' | 'large';
     avatarMode?: 'grouped' | 'every_message';
@@ -230,6 +232,7 @@ const MessageItem = React.memo(({
     isSelected,
     onToggleSelect,
     translationEnabled,
+    actionNarration,
     isShowingTarget,
     onTranslateToggle,
     voiceData,
@@ -960,7 +963,17 @@ const MessageItem = React.memo(({
                     return <div key={key} className="min-h-[1.2em] font-bold">{renderInline(headerMatch[1])}</div>;
                 }
 
-                return <div key={key} className="min-h-[1.2em]">{renderInline(line)}</div>;
+                const segments = actionNarration && m.type === 'text' && m.role !== 'system'
+                    && !m.metadata?.source && m.metadata?.temporalClass !== 'historical'
+                    ? splitChatNarration(line) : undefined;
+                return (
+                    <div key={key} className="min-h-[1.2em]">
+                        {segments ? segments.map((segment, i) => segment.aside
+                            ? <em key={i} className="block text-[0.93em] italic opacity-80 saturate-50">{renderInline(segment.text)}</em>
+                            : <React.Fragment key={i}>{renderInline(segment.text)}</React.Fragment>
+                        ) : renderInline(line)}
+                    </div>
+                );
             });
         });
     };
@@ -1256,6 +1269,7 @@ const MessageItem = React.memo(({
            prev.selectionMode === next.selectionMode &&
            prev.isSelected === next.isSelected &&
            prev.translationEnabled === next.translationEnabled &&
+           prev.actionNarration === next.actionNarration &&
            prev.isShowingTarget === next.isShowingTarget &&
            prev.avatarShape === next.avatarShape &&
            prev.avatarSize === next.avatarSize &&

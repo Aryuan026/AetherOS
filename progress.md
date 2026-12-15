@@ -1,5 +1,12 @@
 # AetherOS Progress
 
+## 2026-12-15 Optional Chat action narration
+
+- Goal and phase: make naturally written parenthetical actions easier to read in ordinary Chat. The existing relationship settings and single response bubble are the baseline.
+- Change and consumer: a default-off display preference for the current bundle, mask and character. MessageItem styles clear action or scene cues inside the same bubble. Ambiguous notes stay literal.
+- Boundaries: no changes to prompts, message content, history, memory, voice, calls or dates. Recognition is heuristic. Unfamiliar phrasing can stay inline.
+- Verified with `verify:chat-reply-mode`, `verify:health` and an isolated Chrome session at 390 × 844. Nine synthetic messages stayed in nine bubbles with eight cues. Checked original copy, IndexedDB readback, reload, cancel, switching off and switching masks. A separate 16-message sample kept quoted text, inline code and ordinary notes intact. The last message stayed visible at the bottom and scrolling up before a toggle retained the reading position in that sample.
+
 ## 2026-12-01 Chat recall after a correction
 
 A misdated exhibition in an automatically generated continuity summary reproduced a player-visible wrong answer. The optional earlier-quote path now checks the summary against a delivered correction about the same subject and detail. If the player changes that detail again in recent chat, a short follow-up about the named subject can cite the newer original message alongside the question.

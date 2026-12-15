@@ -1044,6 +1044,7 @@ interface ChatRelationshipSettingsV1 {
     charId: string;
   };
   replyMode: ChatReplyMode;
+  actionNarration: boolean; // display only, absent or invalid reads as false
   updatedAt: number;
 }
 ```
