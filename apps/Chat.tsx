@@ -6,6 +6,7 @@ import { processImage } from '../utils/file';
 import { safeResponseJson } from '../utils/safeApi';
 import { formatLifeSimResetCardForContext } from '../utils/lifeSimChatCard';
 import MessageItem from '../components/chat/MessageItem';
+import { followAsideContrast } from '../components/chat/asideContrast';
 import ImportedHistoryTimeline from '../components/chat/ImportedHistoryTimeline';
 import { DEFAULT_CHAT_BACKGROUND_IMAGE, PRESET_THEMES, DEFAULT_ARCHIVE_PROMPTS, DEEP_SPACE_APPEARANCE_PRESET_ID, normalizeChatAppearancePresetId, resolveCharacterChatAppearanceTheme } from '../components/chat/ChatConstants';
 import ChatHeader from '../components/chat/ChatHeaderShell';
@@ -1733,6 +1734,14 @@ const Chat: React.FC = () => {
     const handleCharSelectCallback = useCallback((id: string) => { setActiveCharacterId(id); setShowPanel('none'); }, []);
     const chatChromeStyle = osTheme.chatChromeStyle || 'soft';
     const chatBackgroundStyle = osTheme.chatBackgroundStyle || 'plain';
+    const chatBackgroundImage = char?.chatBackground || (osTheme.chatBackgroundImage ?? DEFAULT_CHAT_BACKGROUND_IMAGE);
+    useEffect(() => {
+        const pane = scrollRef.current;
+        if (pane && splitBubbles && actionNarration && chatBackgroundImage && chatBackgroundImage !== DEFAULT_CHAT_BACKGROUND_IMAGE) {
+            return followAsideContrast(pane, chatBackgroundImage);
+        }
+    }, [splitBubbles, actionNarration, chatBackgroundImage]);
+
     if (!char) {
         const hasUnavailableTarget = Boolean(unavailableRequestedCharacter);
         return (
@@ -1752,7 +1761,6 @@ const Chat: React.FC = () => {
         );
     }
 
-    const chatBackgroundImage = char.chatBackground || (osTheme.chatBackgroundImage ?? DEFAULT_CHAT_BACKGROUND_IMAGE);
     const chatImageBackgroundColor = chatBackgroundImage === DEFAULT_CHAT_BACKGROUND_IMAGE ? '#e7e5e4' : '#eef0f3';
     const isDeepSpaceAppearance = appearancePresetId === DEEP_SPACE_APPEARANCE_PRESET_ID;
     const chatRootClass =

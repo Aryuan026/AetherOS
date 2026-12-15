@@ -6,3 +6,20 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+[data-chat-aside] {
+    font: oblique 8deg 400 13px/1.55 "Kaiti SC", STKaiti, KaiTi, var(--app-font);
+    color: #44566d;
+    text-shadow: 0 0 3px rgb(255 255 255 / 85%);
+}
+[data-chat-aside]:first-child { margin-top: 10px; }
+[data-chat-aside]:not(:first-child) { margin-top: -4px; }
+[data-chat-aside]:not(:last-child) { margin-bottom: -4px; }
+[data-chat-aside][data-aside-tone="ink"] {
+    color: #122036;
+    text-shadow: 0 0 2px rgb(255 255 255 / 90%);
+}
+[data-chat-aside][data-aside-tone="pale"] {
+    color: #f0f6ff;
+    text-shadow: 0 1px 3px rgb(10 22 40 / 80%);
+}

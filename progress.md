@@ -1,5 +1,10 @@
 # AetherOS Progress
 
+## 2026-12-15 Frameless narration
+
+- Split narration now uses unboxed 13 px text aligned to each speaker’s dialogue, with tighter vertical spacing. Local uploaded wallpapers use a small in-memory brightness map. Built-in and unreadable backgrounds use the default slate ink. Recognition, settings, original messages and model inputs are unchanged.
+- Verified with synthetic Chat messages in Chrome at 390 × 844 and 360 × 800. Checked the default, dark, light and patterned backgrounds, speaker alignment, wrapping, standalone actions, scrolling between light and dark areas, copying and turning both options off. No font download is needed.
+
 ## 2026-12-15 Split Chat bubbles
 
 - Extend the current single-bubble presentation with an independent, default-off option in the same relationship settings. MessageItem can separate paragraphs and place enabled narration between speech bubbles.

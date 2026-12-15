@@ -1262,10 +1262,13 @@ const MessageItem = React.memo(({
         </div>
     );
     if (!blocks) return commonLayout(renderBubble(displayContent, true, true));
+    // Follow the bubble's text edge, including its border, without drawing a second frame.
+    const asideInset = isDeepSpaceBubble ? 'px-[15px]' : isWechatBubble ? 'px-4'
+        : visualBubbleVariant === 'outline' ? 'px-[22px]' : 'px-[21px]';
     return commonLayout(
         <div className={`flex max-w-full flex-col gap-2 [&>*]:max-w-full ${isUser ? 'items-end' : 'items-start'}`}>
             {blocks.map((block, index) => block.aside ? (
-                <em key={index} data-chat-aside className="mx-1 rounded-md bg-white/60 px-2 py-0.5 text-[13px] italic leading-relaxed text-slate-600 backdrop-blur-sm [overflow-wrap:anywhere]">
+                <em key={index} data-chat-aside className={`${asideInset} ${isUser ? 'text-right' : 'text-left'} [overflow-wrap:anywhere]`}>
                     {renderInline(block.text)}
                 </em>
             ) : (

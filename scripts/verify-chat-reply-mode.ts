@@ -15,6 +15,7 @@ import {
 } from '../utils/chatReplySettings.ts';
 import { ChatPrompts } from '../utils/chatPrompts.ts';
 import { splitChatBubbles, splitChatNarration } from '../utils/chatNarration.ts';
+import { chatAsideTone } from '../components/chat/asideContrast.ts';
 import { DB } from '../utils/db.ts';
 import {
     getPresentationSourceMessageIds,
@@ -183,6 +184,10 @@ for (const line of [
     '按钮（点头）表示同意。', '“我在（抬手）这里。”', '`（抬手）`', '原文（抬手）未改。',
     '**我在（抬手）这里**', '（沉默的羔羊）影评', '（笑话集）上册',
 ]) assert.equal(splitChatNarration(line), undefined, line);
+
+assert.equal(chatAsideTone(18, 24, 50), 'pale');
+assert.equal(chatAsideTone(145, 142, 151), 'ink');
+assert.equal(chatAsideTone(232, 235, 240), 'slate');
 
 const mixed = '第一句。\n换行。\n\n等我（抬手）一起去。';
 assert.deepEqual(splitChatBubbles('“第一行\n（抬手）原文。”\n\n到了（微笑）。', true), [
