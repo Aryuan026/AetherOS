@@ -349,11 +349,14 @@
   dialogue, parenthesized action, narration/dialogue mixture, and paragraph
   boundaries). It must not imitate the player's tone, wording, syntax, sentence
   length, rhythm, or verbal habits. Character voice remains owned by the card and
-  reliable context. One ordinary model response is rendered as one text bubble
+  reliable context. By default one ordinary response is rendered as one text bubble
   with natural internal paragraphs. Emoji, voice and other real App actions may
   remain separate records. `只发消息` preserves strict remote IM output: the
   prompt marks independently sendable messages with newlines and the renderer
   splits them into separate bubbles.
+- Optional split bubbles use blank lines between paragraphs. With action narration
+  enabled, cues appear between speech bubbles. Keep one logical message and one
+  set of copy, selection, reply, translation and voice controls.
 - Switching reply presentation must also re-render already saved Chat replies
   without rewriting their source rows. New assistant output freezes an immutable
   response id; unlabeled legacy split rows may be reconstructed only when they

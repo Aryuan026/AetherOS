@@ -31,6 +31,8 @@ interface ChatModalsProps {
     setSettingsReplyMode: (v: ChatReplyMode) => void;
     settingsNarration: boolean;
     setSettingsNarration: (v: boolean) => void;
+    settingsSplitBubbles: boolean;
+    setSettingsSplitBubbles: (v: boolean) => void;
     preserveContext: boolean;
     setPreserveContext: (v: boolean) => void;
     editContent: string;
@@ -110,6 +112,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
     settingsHideSysLogs, setSettingsHideSysLogs,
     settingsReplyMode, setSettingsReplyMode,
     settingsNarration, setSettingsNarration,
+    settingsSplitBubbles, setSettingsSplitBubbles,
     preserveContext, setPreserveContext,
     editContent, setEditContent,
     newCategoryName, setNewCategoryName, onAddCategory,
@@ -222,7 +225,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                                     <span className={`text-sm font-bold ${settingsReplyMode === 'preserve' ? 'text-violet-700' : 'text-slate-700'}`}>跟随玩家格式</span>
                                     <span aria-hidden="true" className={`flex h-5 w-5 items-center justify-center rounded-full border text-[11px] ${settingsReplyMode === 'preserve' ? 'border-violet-500 bg-violet-500 text-white' : 'border-slate-300 text-transparent'}`}>{settingsReplyMode === 'preserve' ? '✓' : ''}</span>
                                 </div>
-                                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">只对齐纯对白、括号动作、叙述等文本结构；自然分段，整次回复保留在一个气泡里。</p>
+                                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">跟随你使用的对白、括号动作和叙述格式。整次回复默认显示在一个气泡里。</p>
                             </button>
                             <button
                                 type="button"
@@ -238,20 +241,28 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                             </button>
                         </div>
                         <p className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-[10px] leading-relaxed text-slate-400">只跟随格式，不学习你的语气、措辞或口癖；角色仍按自己的设定说话。</p>
-                        <button
-                            type="button" role="switch" aria-checked={settingsNarration}
-                            aria-label="动作旁白样式" aria-describedby="chat-narration-hint"
-                            onClick={() => setSettingsNarration(!settingsNarration)}
-                            className="mt-3 flex w-full items-center justify-between gap-3 py-1 text-left"
-                        >
-                            <span>
-                                <span className="block text-sm font-bold text-slate-700">动作旁白样式</span>
-                                <span id="chat-narration-hint" className="mt-1 block text-[11px] leading-relaxed text-slate-500">把括号里的动作和场景在气泡内另起一行，保留聊天原文。</span>
-                            </span>
-                            <span aria-hidden="true" className={`flex h-6 w-10 shrink-0 items-center rounded-full p-1 transition-colors ${settingsNarration ? 'bg-primary' : 'bg-slate-200'}`}>
-                                <span className={`h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${settingsNarration ? 'translate-x-4' : ''}`} />
-                            </span>
-                        </button>
+                        <div className="mt-2 divide-y divide-slate-100">
+                            {[
+                                { id: 'narration', label: '动作旁白样式', checked: settingsNarration, toggle: setSettingsNarration,
+                                    hint: settingsSplitBubbles ? '括号里的动作和场景单独显示在气泡外。' : '括号里的动作和场景在气泡内另起一行。' },
+                                { id: 'split', label: '拆分气泡', checked: settingsSplitBubbles, toggle: setSettingsSplitBubbles,
+                                    hint: '遇到空行换一个气泡。长按任一段仍可复制整条原文。' },
+                            ].map(({ id, label, checked, toggle, hint }) => (
+                                <button key={id} type="button" role="switch" aria-checked={checked}
+                                    aria-label={label} aria-describedby={`chat-${id}-hint`}
+                                    onClick={() => toggle(!checked)}
+                                    className="flex w-full items-center justify-between gap-3 py-3 text-left"
+                                >
+                                    <span>
+                                        <span className="block text-sm font-bold text-slate-700">{label}</span>
+                                        <span id={`chat-${id}-hint`} className="mt-1 block text-[11px] leading-relaxed text-slate-500">{hint}</span>
+                                    </span>
+                                    <span aria-hidden="true" className={`flex h-6 w-10 shrink-0 items-center rounded-full p-1 transition-colors ${checked ? 'bg-primary' : 'bg-slate-200'}`}>
+                                        <span className={`h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${checked ? 'translate-x-4' : ''}`} />
+                                    </span>
+                                </button>
+                            ))}
+                        </div>
                     </section>
 
                      <div>

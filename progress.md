@@ -1,5 +1,11 @@
 # AetherOS Progress
 
+## 2026-12-15 Split Chat bubbles
+
+- Extend the current single-bubble presentation with an independent, default-off option in the same relationship settings. MessageItem can separate paragraphs and place enabled narration between speech bubbles.
+- Preserve one row, one set of actions and the same original records. No model, storage key, cross-app or delivery changes.
+- Passed `verify:chat-reply-mode` and `verify:health`. In Chrome at 390 × 844, five synthetic messages rendered as five bubbles by default, seven with paragraph splitting, and nine plus three separate cues with both options. Copy from a later bubble or cue preserved the full text. Reload, disabling, switching masks, translation, quote placement, fenced code and long links were checked, including a 360 × 740 viewport.
+
 ## 2026-12-15 Optional Chat action narration
 
 - Goal and phase: make naturally written parenthetical actions easier to read in ordinary Chat. The existing relationship settings and single response bubble are the baseline.

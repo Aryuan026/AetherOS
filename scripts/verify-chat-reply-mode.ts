@@ -14,7 +14,7 @@ import {
     saveChatRelationshipSettings,
 } from '../utils/chatReplySettings.ts';
 import { ChatPrompts } from '../utils/chatPrompts.ts';
-import { splitChatNarration } from '../utils/chatNarration.ts';
+import { splitChatBubbles, splitChatNarration } from '../utils/chatNarration.ts';
 import { DB } from '../utils/db.ts';
 import {
     getPresentationSourceMessageIds,
@@ -154,13 +154,17 @@ assert.equal((await loadChatRelationshipSettings(scopeA)).actionNarration, false
 await DB.saveAssetRaw(getChatRelationshipSettingsAssetId(scopeA), {
     scope: scopeA, version: 1, replyMode: 'texting', updatedAt: 123,
 });
+assert.equal((await loadChatRelationshipSettings(scopeA)).splitBubbles, false);
 assert.equal((await loadChatRelationshipSettings(scopeA)).actionNarration, false);
 assert.equal((await loadChatRelationshipSettings(scopeA)).replyMode, 'texting');
-await saveChatRelationshipSettings(scopeA, { replyMode: 'texting', actionNarration: true });
+await saveChatRelationshipSettings(scopeA, { replyMode: 'texting', actionNarration: true, splitBubbles: true });
+assert.equal((await loadChatRelationshipSettings(scopeA)).splitBubbles, true);
+assert.equal((await loadChatRelationshipSettings(scopeB)).splitBubbles, false);
 assert.equal((await loadChatRelationshipSettings(scopeA)).actionNarration, true);
 assert.equal((await loadChatRelationshipSettings(scopeB)).actionNarration, false);
 assert.equal((await loadChatRelationshipSettings(scopeB)).replyMode, 'preserve');
-await saveChatRelationshipSettings(scopeA, { replyMode: 'texting', actionNarration: false });
+await saveChatRelationshipSettings(scopeA, { replyMode: 'texting', actionNarration: false, splitBubbles: false });
+assert.equal((await loadChatRelationshipSettings(scopeA)).splitBubbles, false);
 assert.equal((await loadChatRelationshipSettings(scopeA)).actionNarration, false);
 
 assert.deepEqual(splitChatNarration('我在（伸手）过来呀 (眨眼) 🌙'), [
@@ -176,8 +180,29 @@ for (const cue of ['轻轻笑了笑', '叹了口气', '沉默了一会儿', '窗
 for (const line of [
     '这本书（读了两遍）挺好。', '我喜欢《小王子》（看了两遍）。', '书上说（第二版）。',
     '（按住电源键，等几秒）', '（抬手', '（抬手（慢慢地））', '好呀 (◕‿◕)',
-    '按钮（点头）表示同意。', '“我在（抬手）这里。”', '`（抬手）`', '到了（微笑）。',
+    '按钮（点头）表示同意。', '“我在（抬手）这里。”', '`（抬手）`', '原文（抬手）未改。',
     '**我在（抬手）这里**', '（沉默的羔羊）影评', '（笑话集）上册',
 ]) assert.equal(splitChatNarration(line), undefined, line);
+
+const mixed = '第一句。\n换行。\n\n等我（抬手）一起去。';
+assert.deepEqual(splitChatBubbles('“第一行\n（抬手）原文。”\n\n到了（微笑）。', true), [
+    { text: '“第一行\n（抬手）原文。”', aside: false }, { text: '到了', aside: false },
+    { text: '微笑。', aside: true },
+]);
+assert.deepEqual(splitChatBubbles(mixed, false), [
+    { text: '第一句。\n换行。', aside: false }, { text: '等我（抬手）一起去。', aside: false },
+]);
+assert.deepEqual(splitChatBubbles(mixed, true), [
+    { text: '第一句。\n换行。', aside: false }, { text: '等我', aside: false },
+    { text: '抬手', aside: true }, { text: '一起去。', aside: false },
+]);
+assert.deepEqual(splitChatBubbles('（笑）\r\n（眨眼）\r\n\r\n。', true), [
+    { text: '笑', aside: true }, { text: '眨眼。', aside: true },
+]);
+const codeBlock = '```txt\n（抬手）\n\n下一行\n```';
+assert.deepEqual(splitChatBubbles(codeBlock + '\n\n> （伸手）', true), [
+    { text: codeBlock, aside: false }, { text: '> （伸手）', aside: false },
+]);
+assert.deepEqual(splitChatReplyText(mixed, 'preserve'), [mixed]);
 
 console.log('chat reply mode contract: OK');

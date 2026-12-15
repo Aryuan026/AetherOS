@@ -222,6 +222,7 @@ const Chat: React.FC = () => {
     const [savedSettings, setSavedSettings] = useState<ChatRelationshipSettingsV1>();
     const [settingsReplyMode, setSettingsReplyMode] = useState<ChatReplyMode>(DEFAULT_CHAT_REPLY_MODE);
     const [settingsNarration, setSettingsNarration] = useState(false);
+    const [settingsSplitBubbles, setSettingsSplitBubbles] = useState(false);
     const [preserveContext, setPreserveContext] = useState(true); 
     const [selectedMessage, setSelectedMessage] = useState<Message | null>(null);
     const [selectedEmoji, setSelectedEmoji] = useState<Emoji | null>(null);
@@ -311,12 +312,14 @@ const Chat: React.FC = () => {
         && sameMessageRelationshipScope(savedSettings.scope, importedHistoryScope) ? savedSettings : undefined;
     const chatReplyMode = currentSettings?.replyMode ?? DEFAULT_CHAT_REPLY_MODE;
     const actionNarration = currentSettings?.actionNarration === true;
+    const splitBubbles = currentSettings?.splitBubbles === true;
 
     useEffect(() => {
         let cancelled = false;
         setSavedSettings(undefined);
         setSettingsReplyMode(DEFAULT_CHAT_REPLY_MODE);
         setSettingsNarration(false);
+        setSettingsSplitBubbles(false);
         if (!importedHistoryScope) return;
         void loadChatRelationshipSettings(importedHistoryScope)
             .then(settings => {
@@ -324,6 +327,7 @@ const Chat: React.FC = () => {
                 setSavedSettings(settings);
                 setSettingsReplyMode(settings.replyMode);
                 setSettingsNarration(settings.actionNarration);
+                setSettingsSplitBubbles(settings.splitBubbles);
             })
             .catch(error => {
                 console.warn('[ChatSettings] Failed to load relationship settings:', error);
@@ -913,7 +917,7 @@ const Chat: React.FC = () => {
     useLayoutEffect(() => {
         const pane = scrollRef.current;
         if (pane && atChatEnd.current) pane.scrollTop = pane.scrollHeight;
-    }, [actionNarration]);
+    }, [actionNarration, splitBubbles]);
 
     useEffect(() => {
         if (isTyping && scrollRef.current && !selectionMode) {
@@ -1158,6 +1162,7 @@ const Chat: React.FC = () => {
     const openChatSettings = () => {
         setSettingsReplyMode(chatReplyMode);
         setSettingsNarration(actionNarration);
+        setSettingsSplitBubbles(splitBubbles);
         setSettingsEarlierQuoteRecall(char?.earlierQuoteRecallEnabled === true);
         setSettingsEarlierQuoteWeeks(normalizeEarlierQuoteWeeks(char?.earlierQuoteRecallWeeks));
         setModalType('chat-settings');
@@ -1361,6 +1366,7 @@ const Chat: React.FC = () => {
             const saved = await saveChatRelationshipSettings(importedHistoryScope, {
                 replyMode: settingsReplyMode,
                 actionNarration: settingsNarration,
+                splitBubbles: settingsSplitBubbles,
             });
             setSavedSettings(saved);
             setModalType('none');
@@ -1813,6 +1819,7 @@ const Chat: React.FC = () => {
                 settingsHideSysLogs={settingsHideSysLogs} setSettingsHideSysLogs={setSettingsHideSysLogs}
                 settingsReplyMode={settingsReplyMode} setSettingsReplyMode={setSettingsReplyMode}
                 settingsNarration={settingsNarration} setSettingsNarration={setSettingsNarration}
+                settingsSplitBubbles={settingsSplitBubbles} setSettingsSplitBubbles={setSettingsSplitBubbles}
                 preserveContext={preserveContext} setPreserveContext={setPreserveContext}
                 editContent={editContent} setEditContent={setEditContent}
                 archivePrompts={archivePrompts} selectedPromptId={selectedPromptId} setSelectedPromptId={setSelectedPromptId}
@@ -1944,6 +1951,7 @@ const Chat: React.FC = () => {
                             onToggleSelect={() => toggleMessageSelection(presentationSourceIds)}
                             translationEnabled={translationEnabled && m.type === 'text' && m.role === 'assistant'}
                             actionNarration={actionNarration}
+                            splitBubbles={splitBubbles}
                             isShowingTarget={showingTargetIds.has(m.id)}
                             onTranslateToggle={handleTranslateToggle}
                             voiceData={voiceDataMap[m.id]}

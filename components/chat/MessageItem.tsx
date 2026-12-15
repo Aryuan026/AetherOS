@@ -8,7 +8,7 @@ import { getChatBubbleContainerStyle } from './ChatConstants';
 import AvatarWithFrame from '../common/AvatarWithFrame';
 import { DIALOG_VISUAL_RULES } from './dialogVisualRules';
 import { cleanCallKeepsakeLine } from '../../utils/callTranscript';
-import { splitChatNarration } from '../../utils/chatNarration';
+import { splitChatBubbles, splitChatNarration } from '../../utils/chatNarration';
 import { SHELL_APP_HEADER_CONTENT_TOP } from '../shell/shellLayout';
 
 // --- Forward Card with expand/collapse ---
@@ -209,6 +209,7 @@ interface MessageItemProps {
     onPlayVoice?: () => void;
     // Chat layout customization
     actionNarration?: boolean;
+    splitBubbles?: boolean;
     avatarShape?: 'circle' | 'rounded' | 'square';
     avatarSize?: 'small' | 'medium' | 'large';
     avatarMode?: 'grouped' | 'every_message';
@@ -233,6 +234,7 @@ const MessageItem = React.memo(({
     onToggleSelect,
     translationEnabled,
     actionNarration,
+    splitBubbles,
     isShowingTarget,
     onTranslateToggle,
     voiceData,
@@ -872,13 +874,8 @@ const MessageItem = React.memo(({
         );
     }
 
-    const containerStyle = getChatBubbleContainerStyle({
-        styleConfig,
-        isUser,
-        bubbleVariant: visualBubbleVariant,
-        isFirstInGroup,
-        isLastInGroup,
-    });
+    const ordinaryText = m.type === 'text' && !m.metadata?.source && m.metadata?.temporalClass !== 'historical';
+    const segmented = ordinaryText && splitBubbles;
 
     // --- Inline formatting parser: code → bold → italic → plain ---
     const renderInline = (text: string): React.ReactNode[] => {
@@ -963,9 +960,7 @@ const MessageItem = React.memo(({
                     return <div key={key} className="min-h-[1.2em] font-bold">{renderInline(headerMatch[1])}</div>;
                 }
 
-                const segments = actionNarration && m.type === 'text' && m.role !== 'system'
-                    && !m.metadata?.source && m.metadata?.temporalClass !== 'historical'
-                    ? splitChatNarration(line) : undefined;
+                const segments = ordinaryText && actionNarration && !blocks && splitChatNarration(line);
                 return (
                     <div key={key} className="min-h-[1.2em]">
                         {segments ? segments.map((segment, i) => segment.aside
@@ -992,7 +987,7 @@ const MessageItem = React.memo(({
         .replace(/\[schedule_message[^\]]*\]/g, '')
         .replace(/<[语語]音>[\s\S]*?<\/[语語]音>/g, '')  // strip <语音>...</语音> voice tags
         .replace(/^\s*---\s*$/gm, '')                // standalone --- lines
-        .replace(/``+/g, '')                          // empty/stray backtick pairs
+        .replace(/``+/g, ticks => segmented && ticks === '```' ? ticks : '')
         .replace(/(^|\s)`(\s|$)/gm, '$1$2')         // lone backticks at boundaries
         .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')    // markdown links → just text
         .replace(/\n{3,}/g, '\n\n')                  // collapse excess newlines
@@ -1019,13 +1014,24 @@ const MessageItem = React.memo(({
     // Voice-only messages (no display text, only voice bar): skip bubble styling
     const isVoiceOnlyMsg = !displayContent && hasVoiceContent && !isUser && m.type === 'text';
 
-    return commonLayout(
+    const parts = segmented && displayContent ? splitChatBubbles(displayContent, !!actionNarration) : [];
+    const firstSpeech = parts.findIndex(part => !part.aside);
+    let lastSpeech = parts.length - 1;
+    while (lastSpeech >= 0 && parts[lastSpeech].aside) lastSpeech--;
+    // Keep a real bubble for message controls even on an action-only response.
+    const blocks = parts.length && (firstSpeech >= 0 || !(m.replyTo || hasVoiceContent || showTranslateButton))
+        ? parts : undefined;
+
+    const renderBubble = (body: string, first: boolean, last: boolean) => (
         <div className={isVoiceOnlyMsg
             ? 'relative animate-fade-in'
             : `relative ${visualBubbleVariant === 'flat' || visualBubbleVariant === 'outline' || isWechatBubble ? '' : 'shadow-sm '}${isDeepSpaceBubble ? `${DIALOG_VISUAL_RULES.bubbleMinHeightClass} ${DIALOG_VISUAL_RULES.bubblePaddingClass}` : isCompactBubble ? 'min-h-[42px] px-4 py-2.5' : 'px-5 py-3'} animate-fade-in ${visualBubbleVariant === 'outline' || isWechatBubble ? '' : 'border border-black/5 '}active:scale-[0.98] transition-transform ${isWechatBubble ? 'overflow-visible' : 'overflow-hidden'} ${isUser ? 'aether-bubble-user' : 'aether-bubble-ai'}`}
-            style={isVoiceOnlyMsg ? undefined : containerStyle}>
+            style={isVoiceOnlyMsg ? undefined : getChatBubbleContainerStyle({
+                styleConfig, isUser, bubbleVariant: visualBubbleVariant,
+                isFirstInGroup: first && isFirstInGroup, isLastInGroup: last && isLastInGroup,
+            })}>
 
-            {isWechatBubble && !isVoiceOnlyMsg && (
+            {first && isWechatBubble && !isVoiceOnlyMsg && (
                 <span
                     aria-hidden="true"
                     className={`absolute top-[13px] h-[13px] w-[9px] ${isUser ? '-right-[6px]' : '-left-[6px]'}`}
@@ -1051,7 +1057,7 @@ const MessageItem = React.memo(({
             )}
 
             {/* Layer 2: Decoration Sticker (Custom Position) */}
-            {styleConfig.decoration && (
+            {first && styleConfig.decoration && (
                 <img
                     src={styleConfig.decoration}
                     className="absolute z-10 w-8 h-8 object-contain drop-shadow-sm pointer-events-none"
@@ -1065,7 +1071,7 @@ const MessageItem = React.memo(({
             )}
 
             {/* Layer 3: Reply/Quote Block */}
-            {m.replyTo && (
+            {first && m.replyTo && (
                 <div className="relative z-10 mb-1 text-[10px] bg-black/5 p-1.5 rounded-md border-l-2 border-current opacity-60 flex flex-col gap-0.5 max-w-full overflow-hidden">
                     <span className="font-bold opacity-90 truncate">{m.replyTo.name}</span>
                     <span className="truncate italic">"{m.replyTo.content.length > 10 ? m.replyTo.content.slice(0, 10) + '...' : m.replyTo.content}"</span>
@@ -1073,14 +1079,14 @@ const MessageItem = React.memo(({
             )}
 
             {/* Layer 4: Text Content — shown when there's visible text after stripping voice tags */}
-            {displayContent && (
+            {body && (
             <div className={`relative z-10 ${isDeepSpaceBubble ? DIALOG_VISUAL_RULES.bubbleTextClass : isCompactBubble ? 'text-[15px] leading-[1.42]' : 'text-[15px] leading-relaxed'} whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text`} style={{ color: styleConfig.textColor }}>
-                {renderContent(displayContent)}
+                {renderContent(body)}
             </div>
             )}
 
             {/* Layer 5: Per-bubble Translate Toggle (AI bilingual messages only) */}
-            {showTranslateButton && displayContent && (
+            {last && showTranslateButton && displayContent && (
                 <div className="relative z-10 mt-2 flex justify-end">
                     <button
                         onClick={(e) => { e.stopPropagation(); e.preventDefault(); onTranslateToggle?.(m.id); }}
@@ -1107,7 +1113,7 @@ const MessageItem = React.memo(({
             )}
 
             {/* Layer 6: Voice Bar */}
-            {(voiceData?.url || voiceLoading || hasVoiceTag) && !isUser && m.type === 'text' && (() => {
+            {last && (voiceData?.url || voiceLoading || hasVoiceTag) && !isUser && m.type === 'text' && (() => {
                 const vbBg = styleConfig.voiceBarBg;
                 const vbActiveBg = styleConfig.voiceBarActiveBg;
                 const vbBtn = styleConfig.voiceBarBtnColor;
@@ -1255,6 +1261,20 @@ const MessageItem = React.memo(({
             })()}
         </div>
     );
+    if (!blocks) return commonLayout(renderBubble(displayContent, true, true));
+    return commonLayout(
+        <div className={`flex max-w-full flex-col gap-2 [&>*]:max-w-full ${isUser ? 'items-end' : 'items-start'}`}>
+            {blocks.map((block, index) => block.aside ? (
+                <em key={index} data-chat-aside className="mx-1 rounded-md bg-white/60 px-2 py-0.5 text-[13px] italic leading-relaxed text-slate-600 backdrop-blur-sm [overflow-wrap:anywhere]">
+                    {renderInline(block.text)}
+                </em>
+            ) : (
+                <React.Fragment key={index}>
+                    {renderBubble(block.text, index === firstSpeech, index === lastSpeech)}
+                </React.Fragment>
+            ))}
+        </div>
+    );
 }, (prev, next) => {
     return prev.msg.id === next.msg.id &&
            prev.msg.content === next.msg.content &&
@@ -1270,6 +1290,7 @@ const MessageItem = React.memo(({
            prev.isSelected === next.isSelected &&
            prev.translationEnabled === next.translationEnabled &&
            prev.actionNarration === next.actionNarration &&
+           prev.splitBubbles === next.splitBubbles &&
            prev.isShowingTarget === next.isShowingTarget &&
            prev.avatarShape === next.avatarShape &&
            prev.avatarSize === next.avatarSize &&

@@ -1045,6 +1045,7 @@ interface ChatRelationshipSettingsV1 {
   };
   replyMode: ChatReplyMode;
   actionNarration: boolean; // display only, absent or invalid reads as false
+  splitBubbles: boolean; // independent presentation preference, default false
   updatedAt: number;
 }
 ```
@@ -1056,8 +1057,8 @@ follow only the player's current structural form (plain dialogue, parenthesized
 action, narration/dialogue mixture, and paragraph boundaries); it must not copy
 tone, wording, syntax, sentence length, rhythm, or verbal habits. Its presentation
 contract keeps one ordinary assistant response as one text message with natural
-internal paragraphs. It does not classify scene content or change the character
-card. Real emoji/voice/App actions remain separate records. `texting` applies
+internal paragraphs. Optional bubble splitting changes only its visual layout.
+Real emoji/voice/App actions remain separate records. `texting` applies
 remote-message prompting, asks the model to separate independently sendable
 messages with newlines, and invokes the existing newline/chunk bubble splitter.
 Proactive delivery always forces `texting`.
