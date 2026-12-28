@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Message, MessageRelationshipScope } from '../types.ts';
 import {
     chatHistoryStart, chatScopeKey, chatHistoryStartsAfterSelection, countChatHistory, isVisibleChatMessage,
-    isChatContextMessage, isRelationshipContextMessage, mergeChatReplyTail, readChatWindow, visibleChatRows,
+    isChatContextMessage, isRelationshipContextMessage, readRecentRelationshipMessages, mergeChatReplyTail, readChatWindow, visibleChatRows,
 } from '../utils/chatHistory.ts';
 import { DB } from '../utils/db.ts';
 
@@ -63,6 +63,16 @@ const seed = async (rows: Message[]) => DB.importFullData({
     version: 1, timestamp: Date.now(), characters: [], messages: rows,
 });
 await seed(messages);
+
+const profile = {
+    activePersonaMaskId: scope.personaMaskId, activeProgressBundleId: scope.progressBundleId,
+    personaMasks: [{ id: scope.personaMaskId, progressBundleId: scope.progressBundleId }],
+    progressBundles: [{ id: scope.progressBundleId, maskId: scope.personaMaskId }],
+} as import('../types').UserProfile;
+const companion = { ...character, hideBeforeMessageId: 104 } as import('../types').CharacterProfile;
+assert.deepEqual(ids(await readRecentRelationshipMessages(companion, profile, 8)), [104, 105, 204, 205]);
+assert.deepEqual(ids(await readRecentRelationshipMessages(companion, profile, 1)), [205]);
+assert.deepEqual(await readRecentRelationshipMessages(companion, { ...profile, activePersonaMaskId: 'missing' }, 8), []);
 
 const shown = await readChatWindow(scope, 4, { displayed: [], hideSystemLogs: true });
 assert.deepEqual(ids(shown.messages), [102, 103, 104, 105]);

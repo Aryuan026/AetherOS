@@ -1,3 +1,4 @@
+import { readRecentRelationshipMessages } from '../utils/chatHistory';
 import React, { useState, useEffect, useRef } from 'react';
 import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
@@ -191,7 +192,7 @@ const CheckPhone: React.FC = () => {
         try {
             // Include full memory details for accuracy
             const context = ContextBuilder.buildLegacyCoreContextWithMountedWorldbooks(targetChar, userProfile, true);
-            const msgs = await DB.getMessagesByCharId(targetChar.id);
+            const msgs = await readRecentRelationshipMessages(targetChar, userProfile, 50);
             
             const lastMsg = msgs[msgs.length - 1];
             const timeGap = getTimeGapHint(lastMsg?.timestamp);

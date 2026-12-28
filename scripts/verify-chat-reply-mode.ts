@@ -96,6 +96,7 @@ const sourcedMessages = [
 assert.equal(mergeAssistantRepliesForPresentation(sourcedMessages, 'preserve').length, 2);
 
 const messageItemSource = readFileSync(new URL('../components/chat/MessageItem.tsx', import.meta.url), 'utf8');
+assert.match(messageItemSource, /prev\.msg\.replyTo === next\.msg\.replyTo/);
 assert.match(messageItemSource, /avatarMode === 'every_message' \|\| isFirstInGroup/);
 assert.doesNotMatch(messageItemSource, /avatarMode === 'every_message' \|\| isLastInGroup/);
 

@@ -1,4 +1,5 @@
 
+import { readRecentRelationshipMessages } from '../utils/chatHistory';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
@@ -420,7 +421,7 @@ const RoomApp: React.FC = () => {
                 setTodaysTodo(existingTodo);
             }
 
-            const recentMsgs = await DB.getMessagesByCharId(c.id);
+            const recentMsgs = await readRecentRelationshipMessages(c, userProfile, 50);
             // Increased context from 20 to 50
             const chatContext = recentMsgs.slice(-50).map(m => {
                 const role = m.role === 'user' ? '用户' : c.name;

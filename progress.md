@@ -8,6 +8,9 @@
 - Page Chat and the history manager within one relationship. Each relationship
   can override its inherited history cutoff. Reuse verified summary prefixes
   on append, bound summary input and keep local connection errors out of context.
+- Restrict existing private Chat excerpts in companion surfaces and the launcher
+  preview to the active relationship and cutoff. Keep unscoped legacy drafts
+  on the device without attaching them to an arbitrary mask.
 - Improve optional narration in Chat without changing saved or copied words.
   Follow the iOS visual viewport during keyboard entry in tabs and installed mode.
 - Regression checks use synthetic messages, IndexedDB and mocked completions.

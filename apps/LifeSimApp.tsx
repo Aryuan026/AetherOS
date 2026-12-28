@@ -3,6 +3,7 @@
  * 核心体验：看角色操控都市居民，制造都市Drama，离线回来发现整栋楼翻天覆地
  */
 
+import { readRecentRelationshipMessages } from '../utils/chatHistory';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useOS } from '../context/OSContext';
 import {
@@ -433,7 +434,7 @@ const LifeSimApp: React.FC = () => {
                 let decision: CharDecision;
 
                 if (canUseApi) {
-                    const rawMessages = await DB.getRecentMessagesByCharId(charId, 20);
+                    const rawMessages = await readRecentRelationshipMessages(char, userProfile, 20);
                     const chatHistory = formatRecentChatForSim(
                         rawMessages as any, char.name, userProfile.name || '你', 20
                     );

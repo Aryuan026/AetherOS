@@ -10,6 +10,7 @@
  * - 降级入口：桌面"特别时光" app
  */
 
+import { readRecentRelationshipMessages } from '../utils/chatHistory';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
@@ -448,10 +449,8 @@ export const WhiteDaySession: React.FC<WhiteDaySessionProps> = ({ charId, onClos
             return;
         }
         try {
-            const msgs = await DB.getMessagesByCharId(cId);
-            const limit = c.contextLimit || 500;
+            const msgs = await readRecentRelationshipMessages(c, userProfile, c.contextLimit || 500);
             const recentMsgs = msgs
-                .slice(-limit)
                 .map(m => `${m.role}: ${m.type === 'image' ? '[图片]' : m.content}`)
                 .join('\n');
 

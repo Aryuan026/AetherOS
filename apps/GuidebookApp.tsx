@@ -1,7 +1,8 @@
 
+import { readRecentRelationshipMessages } from '../utils/chatHistory';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useOS } from '../context/OSContext';
-import { CharacterProfile, GuidebookSession, GuidebookRound, GuidebookOption } from '../types';
+import { CharacterProfile, UserProfile, GuidebookSession, GuidebookRound, GuidebookOption } from '../types';
 import { extractJson } from '../utils/safeApi';
 import {
     buildOpeningPrompt,
@@ -52,10 +53,10 @@ async function callAPI(apiConfig: { baseUrl: string; apiKey: string; model: stri
 }
 
 // --- Helper: Fetch recent messages as text (uses char.contextLimit) ---
-async function fetchRecentMessages(charId: string, limit: number): Promise<string> {
+async function fetchRecentMessages(char: CharacterProfile, user: UserProfile, limit: number): Promise<string> {
     if (limit <= 0) return '';
     try {
-        const msgs = await DB.getRecentMessagesByCharId(charId, limit);
+        const msgs = await readRecentRelationshipMessages(char, user, limit);
         const privateMsgs = msgs.filter(m => !m.groupId && m.type === 'text');
         if (privateMsgs.length === 0) return '';
         return privateMsgs.map(m =>
@@ -682,7 +683,7 @@ const GuidebookApp: React.FC = () => {
 
         const char = characters.find(c => c.id === selectedCharId)!;
         const contextLimit = char.contextLimit || 500;
-        const recentMsgs = await fetchRecentMessages(selectedCharId, contextLimit);
+        const recentMsgs = await fetchRecentMessages(char, userProfile, contextLimit);
         setCachedRecentMsgs(recentMsgs);
 
         const newSession: GuidebookSession = {
@@ -1040,7 +1041,7 @@ const GuidebookApp: React.FC = () => {
         } else {
             setCachedRecentMsgs('');
             const resumeChar = characters.find(c => c.id === s.charId);
-            fetchRecentMessages(s.charId, resumeChar?.contextLimit || 500).then(setCachedRecentMsgs);
+            if (resumeChar) fetchRecentMessages(resumeChar, userProfile, resumeChar.contextLimit || 500).then(setCachedRecentMsgs);
             setView('playing');
         }
     };

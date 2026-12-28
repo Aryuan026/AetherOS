@@ -1,6 +1,6 @@
-import type { CharacterProfile, Message, MessageRelationshipScope } from '../types';
+import type { CharacterProfile, Message, MessageRelationshipScope, UserProfile } from '../types';
 import { DB } from './db';
-import { isChatFailureNotice, messageMatchesRelationshipScope } from './messageContext';
+import { isChatFailureNotice, messageMatchesRelationshipScope, strictRelationshipScopeForProfile } from './messageContext';
 
 type Cutoffs = Pick<CharacterProfile, 'hideBeforeMessageId' | 'chatHistoryStarts'>;
 
@@ -55,6 +55,17 @@ export function isRelationshipContextMessage(message: Message, scope: MessageRel
         return !message.groupId && !message.metadata.hidden && messageMatchesRelationshipScope(message, scope);
     }
     return isChatContextMessage(message, scope, chatHistoryStart(char, scope));
+}
+
+// Other surfaces that already consume private conversation must use the
+// captured mask and cutoff too. Never refill an empty result by character id.
+export async function readRecentRelationshipMessages(char: CharacterProfile, user: UserProfile, limit: number) {
+    const scope = strictRelationshipScopeForProfile(char.id, user);
+    if (!scope) return [];
+    const start = chatHistoryStart(char, scope);
+    const rows = await DB.getRecentMessagesByCharId(char.id, limit,
+        message => isRelationshipContextMessage(message, scope, char));
+    return rows.map(m => projectChatReply(m, start));
 }
 
 export function projectChatReply(message: Message, start?: number): Message {
