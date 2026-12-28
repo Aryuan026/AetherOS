@@ -40,6 +40,7 @@ import {
     sameMessageRelationshipScope,
     strictRelationshipScopeForProfile,
 } from '../utils/messageContext';
+import { isRelationshipContextMessage } from '../utils/chatHistory';
 
 type DateHistorySession = {
     id: string;
@@ -389,7 +390,7 @@ const DateApp: React.FC = () => {
         try {
             const requestTime = Date.now();
             const msgs = (await DB.getMessagesByCharId(c.id))
-                .filter(message => messageMatchesRelationshipScope(message, relationshipScope));
+                .filter(message => isRelationshipContextMessage(message, relationshipScope, c));
             const limit = c.contextLimit || 500; 
             const peekLimit = Math.min(limit, 50); 
             const lastMsg = msgs[msgs.length - 1];
@@ -516,7 +517,7 @@ const DateApp: React.FC = () => {
         // 'allMsgs' will now correctly contain: [History..., Opening, UserMsg]
         const allCharMsgs = await DB.getMessagesByCharId(char.id);
         const allMsgs = allCharMsgs.filter(message => (
-            messageMatchesRelationshipScope(message, relationshipScope)
+            isRelationshipContextMessage(message, relationshipScope, char)
         ));
         
         // Update local state for display
@@ -692,7 +693,7 @@ const DateApp: React.FC = () => {
         const allMsgs = await DB.getMessagesByCharId(char.id);
         const validMsgs = allMsgs.filter(m => (
             m.id !== lastMsg.id
-            && messageMatchesRelationshipScope(m, initiatingScope)
+            && isRelationshipContextMessage(m, initiatingScope, char)
         ));
         const lastUserMsg = validMsgs[validMsgs.length - 1];
         

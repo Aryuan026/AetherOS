@@ -923,7 +923,9 @@ export interface CharacterProfile {
   /** Human-visible earlier-quote lookback in weeks: 1..3, missing means 1. */
   earlierQuoteRecallWeeks?: number;
   hideSystemLogs?: boolean; 
-  hideBeforeMessageId?: number; 
+  hideBeforeMessageId?: number;
+  /** Per-relationship Chat cutoffs. Missing inherits the legacy cutoff, null restores all. */
+  chatHistoryStarts?: Record<string, number | null>;
   
   dateBackground?: string;
   sprites?: Record<string, string>;
@@ -1491,6 +1493,8 @@ export interface Emoji {
 }
 
 export interface FullBackupData {
+    backupMode?: 'text_only' | 'media_only' | 'full';
+    backupSourceId?: string;
     timestamp: number;
     version: number;
     historyArchiveManifest?: HistoryArchiveSystemBackupManifest;

@@ -6,6 +6,8 @@ import type {
   CompanionWakeupLog,
   CompanionWakeupRule,
   FullBackupData,
+  Message,
+  OSTheme,
   WorldGrowthCandidate,
   WorldbookGroupAssignment,
   WorldbookProjectionDeliveryReceipt,
@@ -16,7 +18,10 @@ import {
   getActiveWorldbookRevision,
   reviseWorldbookEntry,
 } from '../domain/worldbook/contract';
-import { DB } from '../utils/db';
+import { CHAT_PREFIX_REVISION, DB } from '../utils/db';
+import {
+  BACKUP_SOURCE_ASSET_ID, MOMENTS_PROFILE_ASSET_ID, PENDING_CHARACTER_MEDIA, backupSource, isTextBackup, stripBase64, textThemeSettings,
+} from '../utils/systemBackup/textMedia';
 import {
   assignMainDatabaseBackupStore,
   MAIN_DATABASE_BACKUP_STORES,
@@ -325,7 +330,249 @@ assert.equal(restoredCharacter?.earlierQuoteRecallEnabled, true);
 assert.equal(restoredCharacter?.earlierQuoteRecallWeeks, 3);
 assert.deepEqual(restoredCharacter?.mountedWorldbooks, exportedCharacter?.mountedWorldbooks);
 
+// Roundtrip through the production image stripper, envelope mapper and
+// importer, including two saves with identical row ids, roles and times.
+const image = 'data:image/png;base64,QUJD';
+const changedImage = 'data:image/png;base64,REVG';
+const source = await DB.updateAsset(BACKUP_SOURCE_ASSET_ID, backupSource);
+assert.equal(await DB.updateAsset(BACKUP_SOURCE_ASSET_ID, backupSource), source);
+const sourceAsset = { id: BACKUP_SOURCE_ASSET_ID, data: source };
+const char = { ...backupCharacter, avatar: image, sprites: { happy: image }, description: '旧设定' };
+const scope = { charId: char.id, personaMaskId: 'mask', progressBundleId: 'progress' };
+const photo: Message = {
+  id: 51, timestamp: 1_740_000_000_000, charId: char.id,
+  role: 'user', type: 'image', content: image, metadata: { relationshipScope: scope },
+};
+const words: Message = { ...photo, id: 52, type: 'text', content: '旧消息' };
+const gallery = { id: 'shared', charId: char.id, timestamp: photo.timestamp, url: image };
+const localOnly = { ...gallery, id: 'new', url: changedImage };
+const current: FullBackupData = {
+  timestamp: 123, version: 5, backupMode: 'full', backupSourceId: source,
+  assets: [sourceAsset, { id: 'wallpaper', data: changedImage },
+    { id: MOMENTS_PROFILE_ASSET_ID, data: JSON.stringify({ name: '旅人', avatar: image, bio: '新简介' }) }],
+  characters: [{ ...char, avatar: changedImage, description: '新设定' }],
+  messages: [{ ...photo, content: changedImage }, { ...words, content: '新消息' }, { ...words, id: 53 }],
+  galleryImages: [gallery, localOnly],
+  savedJournalStickers: [{ name: '贴图', url: changedImage }],
+  savedEmojis: [{ name: '表情', url: image, categoryId: 'cats' }],
+  userProfile: { name: '旅人', avatar: image, bio: '新简介' },
+};
+const archived: FullBackupData = {
+  version: 5, timestamp: 99, backupMode: 'text_only', backupSourceId: source, mediaAssets: [],
+  momentsData: { userProfile: { name: '旅人', avatar: '', bio: '旧简介' } },
+};
+assignMainDatabaseBackupStore(archived, 'characters', stripBase64([char]), 'text_only');
+assignMainDatabaseBackupStore(archived, 'messages', stripBase64([photo, words]), 'text_only');
+assignMainDatabaseBackupStore(archived, 'gallery', stripBase64([gallery]), 'text_only');
+assignMainDatabaseBackupStore(archived, 'emojis', stripBase64(current.savedEmojis), 'text_only');
+assignMainDatabaseBackupStore(archived, 'journal_stickers', stripBase64(current.savedJournalStickers), 'text_only');
+assignMainDatabaseBackupStore(archived, 'user_profile', stripBase64([{ ...current.userProfile, bio: '旧简介' }]), 'text_only');
+const restore = (backup: FullBackupData) => DB.importFullData(JSON.parse(JSON.stringify(backup)));
+const getChar = async () => (await DB.getAllCharacters()).find(c => c.id === char.id)!;
+const getMessages = () => DB.getMessagesByCharId(char.id);
+const getPhoto = async () => (await getMessages()).find(m => m.id === photo.id)!;
+const { backupMode: _mode, backupSourceId: _source, ...legacy } = archived;
+assert.equal(isTextBackup(legacy), true);
+assert.equal(isTextBackup({ ...legacy, assets: [] }), false, 'legacy full, including empty assets');
+assert.equal(isTextBackup({ ...legacy, mediaAssets: undefined }), false, 'unmarked sparse JSON');
+assert.equal(isTextBackup({ ...legacy, backupMode: 'full' }), false);
+assert.equal(isTextBackup({ ...legacy, characters: undefined }), false);
+assert.equal(archived.characters![0].avatar, '');
+assert.equal(archived.messages![0].content, '');
+assert.deepEqual(textThemeSettings({ wallpaper: '', chatBackgroundImage: '', desktopDecorations: [],
+  launcherWidgetImage: '', launcherWidgets: [], customFont: '', avatarFramePresets: [] } as unknown as OSTheme), {});
+
+for (const backup of [archived, legacy]) {
+  await restore(current);
+  await restore(backup);
+  await restore(backup); // retry must not consume the only remaining media
+  assert.equal((await getChar()).description, '旧设定');
+  assert.equal((await getChar()).avatar, changedImage);
+  assert.equal((await getChar()).sprites?.happy, image);
+  assert.deepEqual((await getMessages()).map(m => [m.id, m.content]), [[51, changedImage], [52, '旧消息']]);
+  assert.deepEqual((await DB.getGalleryImages()).sort((a, b) => a.id.localeCompare(b.id)), [localOnly, gallery]);
+  assert.equal((await DB.getUserProfile())?.avatar, image);
+  assert.equal((await DB.getUserProfile())?.bio, '旧简介');
+  assert.equal((await DB.getRawStoreData('journal_stickers'))[0].url, changedImage);
+  assert.equal((await DB.getRawStoreData('emojis'))[0].url, image);
+  assert.equal(await DB.getAsset('wallpaper'), changedImage);
+  assert.deepEqual(JSON.parse((await DB.getAsset(MOMENTS_PROFILE_ASSET_ID))!),
+    { name: '旅人', avatar: image, bio: '旧简介' });
+}
+for (const mismatch of [
+  { timestamp: photo.timestamp + 1 }, { role: 'assistant' }, { charId: 'other' }, { groupId: 'g' },
+  { metadata: { source: 'date', relationshipScope: scope } },
+  { metadata: { relationshipScope: { ...scope, personaMaskId: 'other' } } },
+  { metadata: { relationshipScope: { ...scope, progressBundleId: 'other' } } },
+] as Partial<Message>[]) {
+  await restore({ ...current, messages: [{ ...photo, ...mismatch }] });
+  await restore(legacy);
+  assert.equal((await getPhoto()).content, '', 'same numeric id must not transplant an unrelated image');
+}
+await restore(current);
+await restore({ ...archived, backupSourceId: 'other-save' });
+assert.equal((await getPhoto()).content, '');
+assert.equal((await getChar()).avatar, '');
+await restore(current);
+await restore({ ...legacy, characters: [{ ...legacy.characters![0], name: '别的角色' }] });
+assert.equal((await getChar()).avatar, '', 'legacy id alone does not identify a character');
+assert.equal((await getPhoto()).content, '', 'a different legacy character must not inherit message photos');
+
+const media: FullBackupData = {
+  timestamp: 99, version: 5, backupMode: 'media_only', backupSourceId: source,
+  assets: [], messages: [photo], mediaAssets: [{ charId: char.id, avatar: image }],
+  galleryImages: [gallery],
+};
+for (const pair of [[media, archived], [archived, media]]) {
+  await restore({ version: 5, timestamp: 1, backupMode: 'full', assets: [], characters: [], messages: [], galleryImages: [] });
+  await restore(pair[0]);
+  if (pair[0] === media) {
+    assert.ok(await DB.getAsset(PENDING_CHARACTER_MEDIA));
+    const portable = await DB.exportFullData();
+    assert.equal(portable.assets?.some(a => a.id === PENDING_CHARACTER_MEDIA || a.id === CHAT_PREFIX_REVISION), false);
+  }
+  await restore(pair[1]);
+  assert.equal(await DB.getAsset(PENDING_CHARACTER_MEDIA), null);
+  assert.equal((await getChar()).description, '旧设定');
+  assert.equal((await getChar()).avatar, image);
+  assert.equal((await getPhoto()).content, image);
+  assert.equal((await getMessages()).find(m => m.id === 52)?.content, '旧消息');
+  assert.deepEqual(await DB.getGalleryImages(), [gallery]);
+}
+await restore(current);
+await restore({ ...legacy, assets: [] });
+assert.equal((await getChar()).avatar, '', 'full snapshots are authoritative, even for empty image fields');
+assert.equal((await getPhoto()).content, '');
+assert.deepEqual(await DB.getGalleryImages(), [{ ...gallery, url: '' }]);
+await restore(current);
+await assert.rejects(restore({ ...archived, assets: [] }), /inconsistent stores/);
+await assert.rejects(restore({ ...media, backupSourceId: 'other-save' }), /另一份存档/);
+assert.equal(await DB.getAsset(BACKUP_SOURCE_ASSET_ID), source);
+assert.equal((await getPhoto()).content, changedImage);
+await assert.rejects(restore({ ...archived, messages: [{ ...photo, id: null! }] }));
+assert.equal((await getChar()).description, '新设定');
+assert.equal((await getPhoto()).content, changedImage);
+const originalGet = IDBObjectStore.prototype.get;
+try {
+  IDBObjectStore.prototype.get = function (key) {
+    const request = originalGet.call(this, key);
+    if (this.name === 'messages' && key === photo.id) {
+      request.addEventListener('success', () => this.transaction.abort());
+    }
+    return request;
+  };
+  await assert.rejects(restore(archived));
+} finally {
+  IDBObjectStore.prototype.get = originalGet;
+}
+assert.equal((await getChar()).description, '新设定', 'an interrupted repair must roll back all writes');
+assert.equal((await getPhoto()).content, changedImage);
+await restore(archived);
+assert.equal((await getPhoto()).content, changedImage);
+await restore({ ...archived, messages: [], galleryImages: [] });
+assert.equal((await getMessages()).length, 0);
+assert.equal((await DB.getGalleryImages()).length, 2);
+
+// A media import is a patch, even when its origin matches: another branch
+// of the same save may have reused the same key for a different action.
+const emptySave: FullBackupData = {
+  version: 5, timestamp: 1, backupMode: 'full', assets: [], characters: [], messages: [], galleryImages: [localOnly],
+};
+const conflictingWords = { ...words, id: photo.id, timestamp: photo.timestamp + 22 };
+const textWithConflict = { ...archived, messages: [conflictingWords], galleryImages: [] };
+const mediaWithConflict = { ...media, galleryImages: [] };
+for (const pair of [[mediaWithConflict, textWithConflict], [textWithConflict, mediaWithConflict]]) {
+  await restore(emptySave);
+  for (const part of pair) await restore(part);
+  assert.deepEqual(await getMessages(), [conflictingWords]);
+  assert.deepEqual(await DB.getGalleryImages(), [localOnly]);
+}
+const annotated = { ...photo, content: '', metadata: { ...photo.metadata, dailyArchiveRevision: 42 },
+  replyTo: { id: 3, name: '旅人', content: '回复' } };
+const reviewed = { ...gallery, review: '刚刚添加的说明' };
+await restore({ ...current, messages: [annotated], galleryImages: [localOnly, reviewed] });
+await restore({ ...media, messages: [{ ...photo, metadata: { ...photo.metadata,
+  relationshipScope: { ...scope, personaMaskId: 'different' } } }], galleryImages: [{ ...gallery,
+  timestamp: gallery.timestamp - 1, url: changedImage }] });
+assert.deepEqual(await getMessages(), [annotated]);
+assert.deepEqual((await DB.getGalleryImages()).find(g => g.id === gallery.id), reviewed);
+await restore(media);
+assert.deepEqual(await getMessages(), [{ ...annotated, content: image }]);
+assert.deepEqual((await DB.getGalleryImages()).find(g => g.id === gallery.id), reviewed);
+assert.equal((await DB.getGalleryImages()).length, 2);
+
+const legacyMedia = { ...media, backupMode: undefined, backupSourceId: undefined };
+await restore(emptySave);
+await assert.rejects(restore(legacyMedia), /请先恢复配套的旧文字备份/);
+assert.deepEqual(await getMessages(), []);
+assert.deepEqual(await DB.getGalleryImages(), [localOnly]);
+await restore(legacy);
+await restore(legacyMedia);
+assert.equal((await getChar()).avatar, image);
+assert.equal((await getPhoto()).content, image);
+assert.equal((await DB.getGalleryImages()).length, 2);
+
+// Synchronous failures outside the individual store writes must also
+// roll back the already queued origin, profile and staged visuals.
+await restore(emptySave);
+await restore(media);
+await DB.saveAsset(MOMENTS_PROFILE_ASSET_ID, JSON.stringify({ name: '保留', avatar: image, bio: '简介' }));
+const pendingBefore = await DB.getAsset(PENDING_CHARACTER_MEDIA);
+const momentsBefore = await DB.getAsset(MOMENTS_PROFILE_ASSET_ID);
+assert.ok(pendingBefore);
+await assert.rejects(restore({ ...archived, backupSourceId: 'other-save', characters: [null!] }));
+assert.equal(await DB.getAsset(BACKUP_SOURCE_ASSET_ID), source);
+assert.equal(await DB.getAsset(PENDING_CHARACTER_MEDIA), pendingBefore);
+assert.equal(await DB.getAsset(MOMENTS_PROFILE_ASSET_ID), momentsBefore);
+await restore(archived);
+assert.equal((await getChar()).avatar, image);
+
+const mask = (id: string, avatar: string) => ({
+  id, label: id, name: '同名面具', avatar, callPortrait: avatar, bio: '', progressBundleId: 'p-' + id,
+  createdAt: 100, updatedAt: 100,
+});
+const m1 = mask('m1', image);
+const m2 = mask('m2', changedImage);
+const profile = (active: typeof m1, masks: typeof m1[]) => ({
+  name: active.name, avatar: active.avatar, callPortrait: active.callPortrait, bio: '',
+  activePersonaMaskId: active.id, activeProgressBundleId: active.progressBundleId, personaMasks: masks,
+});
+for (const replacement of [m2, { ...m2, id: m1.id }]) {
+  await restore({ ...current, userProfile: profile(replacement, [replacement]) });
+  await restore({ ...legacy, userProfile: stripBase64(profile(m1, [m1, m2])) });
+  const restored = (await DB.getUserProfile())!;
+  assert.notEqual(restored.avatar, changedImage, 'the current mask cannot supply an absent active mask');
+  assert.notEqual(restored.callPortrait, changedImage);
+  assert.notEqual(restored.personaMasks![0].avatar, changedImage);
+  if (replacement.id === m2.id) {
+    assert.equal(restored.personaMasks![1].avatar, changedImage);
+    assert.equal(restored.personaMasks![1].callPortrait, changedImage);
+  }
+}
+
+const item = { id: 'desk', name: '桌子', type: 'furniture' as const, image,
+  x: 0, y: 0, scale: 1, rotation: 0, isInteractive: false };
+const room = { items: [item], wallImage: image, floorImage: changedImage };
+const furnishedText = { ...archived, characters: stripBase64([{ ...char, roomConfig: room }]) };
+const furnishedMedia = { ...media, mediaAssets: [{ charId: char.id, avatar: image,
+  backgrounds: { roomFloor: changedImage, roomWall: image }, roomItems: { desk: image } }] };
+for (const roomConfig of [undefined, { items: [] }]) {
+  await restore({ ...emptySave, characters: [{ ...char, isBuiltIn: true, roomConfig }] });
+  await restore(furnishedMedia);
+  assert.ok(await DB.getAsset(PENDING_CHARACTER_MEDIA));
+  await restore(furnishedText);
+  assert.deepEqual((await getChar()).roomConfig, room);
+  assert.equal(await DB.getAsset(PENDING_CHARACTER_MEDIA), null);
+}
+
 const osContextSource = readSource('context/OSContext.tsx');
+assert.match(osContextSource, /backupMode: mode/);
+assert.match(osContextSource, /id === CHAT_PREFIX_REVISION/);
+assert.match(osContextSource, /id === PENDING_CHARACTER_MEDIA/);
+assert.match(osContextSource, /backupSourceId: await DB.updateAsset\(BACKUP_SOURCE_ASSET_ID, backupSource\)/);
+assert.match(osContextSource, /textOnly \? textThemeSettings\(data.theme\)/);
+assert.match(osContextSource, /!textOnly && data.roomCustomAssets/);
+assert.match(osContextSource, /!textOnly && \(data.customIcons/);
 assert.match(
   osContextSource,
   /const allStores = \[\.\.\.MAIN_DATABASE_BACKUP_STORES\]/,

@@ -36,6 +36,7 @@ import {
   type EarlierQuoteRecallWindow,
 } from '../utils/conversationContinuity.ts';
 import { DB } from '../utils/db.ts';
+import { filterCurrentStateMessages } from '../utils/messageContext.ts';
 import { ChatPrompts } from '../utils/chatPrompts.ts';
 import {
   classifyWorldlineDelivery,
@@ -4491,7 +4492,7 @@ const continuityContractSource = readFileSync(
 assert.match(chatRuntimeSource, /prepareChatConversationContinuity/);
 assert.match(chatRuntimeSource, /earlierQuoteRecall: char\.earlierQuoteRecallEnabled === true/);
 assert.match(chatRuntimeSource, /earlierQuoteWeeks: char\.earlierQuoteRecallWeeks/);
-assert.match(chatRuntimeSource, /hideBeforeMessageId: char\.hideBeforeMessageId/);
+assert.match(chatRuntimeSource, /chatHistoryStart\(char, selectorRelationshipScope\)/);
 assert.match(chatRuntimeSource, /continuity\.markdown/);
 assert.match(chatRuntimeSource, /continuity\.earlierQuoteMarkdown/);
 assert.match(chatRuntimeSource, /earlierQuoteMarkdown,/);
@@ -4512,10 +4513,10 @@ assert.match(continuityContractSource, /【应用提供的参考资料 · 近期
 assert.match(continuityContractSource, /【历史记录结束】/);
 assert.match(continuityContractSource, /最后一次更正/);
 assert.match(chatRuntimeSource, /Math\.max\(1, contextMsgs\.length\)/);
-assert.match(chatRuntimeSource, /const fullHistory = await readScopedAllMessages\(\)/);
+assert.doesNotMatch(chatRuntimeSource, /readScopedAllMessages/);
 assert.match(
   chatRuntimeSource,
-  /filter\(message => !char\.hideBeforeMessageId \|\| message\.id >= char\.hideBeforeMessageId\)/,
+  /isChatContextMessage\(message, selectorRelationshipScope, hideBeforeMessageId\)/,
 );
 assert.match(chatSettingsSource, /接续整理上限/);
 assert.match(chatSettingsSource, /保留最近 10 轮原文/);
@@ -4630,5 +4631,88 @@ assert.doesNotMatch(
 );
 assert.match(continuityUtilitySource, /recentPlayerMessages/);
 
+// Exercise the provider projection, real IndexedDB reads and request body.
+const requests: string[] = [];
+globalThis.fetch = async (_url, init) => {
+  requests.push(JSON.parse(String(init?.body)).messages[0].content);
+  return Response.json({ choices: [{ message: { content: '摘'.repeat(1600) } }] });
+};
+const opts = { scope, promptText: '角色', messageLimit: 30, apiConfig, userName: '玩家', characterName: '角色' };
+const notices = [
+  message(1, 'system', '[连接中断: LEGACY_OFFLINE]'),
+  message(2, 'system', 'NEW_OFFLINE', { source: 'chat_connection_error' }),
+  message(3, 'system', '正常事件'),
+  { ...message(4, 'system', '正常计分'), type: 'score_card' as const },
+  message(5, 'user', '[连接中断: 玩家原话]'),
+];
+assert.deepEqual(filterCurrentStateMessages(notices).map(m => m.id), [3, 4, 5]);
+const clean = await prepareChatConversationContinuity({ ...opts, messages: notices });
+const outgoing = JSON.stringify(providerMessagesFor({ ...clean, recentMessages: notices }).messages);
+assert.doesNotMatch(outgoing, /OFFLINE/);
+assert.match(outgoing, /玩家原话/);
+assert.match(outgoing, /正常事件/);
+assert.deepEqual(clean.recentMessages.map(m => m.id), [3, 4, 5]);
+
+const longChat = turnsFixture(15).map(m => ({ ...m, id: m.id + 5,
+  content: m.role === 'user' && m.id < 16 ? '甲'.repeat(3000) : m.content }));
+const big = await prepareChatConversationContinuity({ ...opts, messages: [...notices, ...longChat] });
+assert.ok(big.capsule);
+assert.ok(requests.length > 1);
+assert.ok(requests[1].includes('摘'.repeat(1600)));
+assert.ok(requests.every(prompt => !prompt.includes('OFFLINE') && estimateConversationTokens(prompt) <= 6000));
+const earlierRequests = requests.length;
+longChat[9].content = '乙'.repeat(12000);
+const over = await prepareChatConversationContinuity({ ...opts, messages: [...notices, ...longChat] });
+assert.equal(requests.length, earlierRequests);
+assert.equal(over.diagnostic.fallback, true);
+assert.equal(over.capsule, undefined);
+assert.deepEqual(over.recentMessages, longChat.slice(-30));
+assert.doesNotMatch(JSON.stringify(providerMessagesFor(over).messages), /乙乙乙/);
+
+const seed = turnsFixture(12);
+const restoreChat = (rows: Message[]) =>
+  DB.importFullData({ version: 5, timestamp: 1, characters: [], messages: rows });
+await restoreChat(seed);
+let fullReads = 0;
+const readFull = DB.getMessagesByCharId;
+DB.getMessagesByCharId = async id => { fullReads++; return readFull(id); };
+const coldChat = await prepareChatConversationContinuity(opts);
+assert.equal(coldChat.capsule?.throughMessageId, 6);
+const warmChat = await prepareChatConversationContinuity(opts);
+assert.deepEqual(warmChat, coldChat.diagnostic.usedExistingCapsule ? coldChat : {
+  ...coldChat, diagnostic: { ...coldChat.diagnostic, usedExistingCapsule: true, summaryPasses: 0 },
+});
+const { id: _futureId, ...nextMessage } = message(37, 'user', '继续');
+await DB.saveMessage(nextMessage);
+const appendedChat = await prepareChatConversationContinuity(opts);
+assert.equal(appendedChat.capsule?.throughMessageId, 9);
+assert.equal(appendedChat.capsule?.sourceFingerprint, fingerprintConversationMessages(seed.slice(0, 9)));
+assert.equal(fullReads, 1);
+await DB.updateMessage(1, '改过的原话');
+await prepareChatConversationContinuity(opts);
+assert.match(requests[requests.length - 1], /改过的原话/);
+await DB.deleteMessage(2);
+await prepareChatConversationContinuity(opts);
+assert.doesNotMatch(requests[requests.length - 1], /角色第 1 轮上半/);
+await restoreChat(seed);
+const restoredChat = await prepareChatConversationContinuity(opts);
+assert.equal(restoredChat.capsule?.sourceFingerprint, coldChat.capsule?.sourceFingerprint);
+assert.equal(fullReads, 4);
+const raised = await prepareChatConversationContinuity({ ...opts, messageLimit: 500 });
+assert.deepEqual(raised.recentMessages, seed);
+assert.equal(fullReads, 5);
+DB.getMessagesByCharId = readFull;
+
+// Deleting a complete recent turn moves the summary boundary backwards.
+const longer = await prepareChatConversationContinuity({ ...opts, messages: turnsFixture(13) });
+assert.equal(longer.capsule?.throughMessageId, 9);
+const shorter = await prepareChatConversationContinuity({ ...opts, messages: seed });
+assert.equal(shorter.capsule?.throughMessageId, 6);
+assert.equal(shorter.diagnostic.summaryPasses, 1);
+assert.doesNotMatch(requests[requests.length - 1], /摘摘|用户第 3 轮/);
+const editedTail = seed.map(m => m.id === 7 ? { ...m, content: '新第三轮' } : m);
+const rechecked = await prepareChatConversationContinuity({ ...opts, messages: editedTail });
+assert.equal(rechecked.diagnostic.summaryPasses, 0);
+assert.equal(rechecked.recentMessages[0].content, '新第三轮');
 globalThis.fetch = originalFetch;
 console.log('conversation continuity contract: OK');

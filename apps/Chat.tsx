@@ -38,12 +38,15 @@ import {
 } from '../utils/historyImport/archive/chatTimeline';
 import {
     hasSuccessfulHistoryTailContinuation,
-    messageMatchesRelationshipScope,
     normalizeMessageRelationshipScope,
     sameMessageRelationshipScope,
     strictRelationshipScopeForProfile,
     withRelationshipScope,
 } from '../utils/messageContext';
+import {
+    belongsToChat, chatScopeKey, chatHistoryStart, chatHistoryStartsAfterSelection, isChatContextMessage,
+    mergeChatReplyTail, readChatWindow, visibleChatRows,
+} from '../utils/chatHistory';
 import { DEFAULT_CHAT_REPLY_MODE } from '../utils/chatReplyMode';
 import {
     type ChatRelationshipSettingsV1,
@@ -142,29 +145,10 @@ const formatCompanionWakeupTime = (timestamp?: number): string => {
     return `${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
 };
 
-const isStarterSeedMessage = (message: Message) => (
-    message.metadata?.source === 'starter' || typeof message.metadata?.seedId === 'string'
-);
-
-const dedupeStarterMessages = (messages: Message[]) => {
-    const seen = new Set<string>();
-    return messages.filter((message) => {
-        if (!isStarterSeedMessage(message)) return true;
-        const seedKey = [
-            message.charId,
-            message.metadata?.seedId || 'starter',
-            message.role,
-            message.type,
-            message.content.trim(),
-        ].join('::');
-        if (seen.has(seedKey)) return false;
-        seen.add(seedKey);
-        return true;
-    });
-};
-
-const Chat: React.FC = () => {
-    const { characters, activeCharacterId, setActiveCharacterId, updateCharacter, apiConfig, apiPresets, aiRuntimeRouting, closeApp, customThemes, addToast, userProfile, lastMsgTimestamp, groups, clearUnread, realtimeConfig, theme: rawOsTheme } = useOS();
+// Resolve the actual selected character before keying the chat. This also covers
+// the preferred character when no explicit target is selected.
+export default function ScopedChat() {
+    const { characters, activeCharacterId, userProfile } = useOS();
     const personaScope = useMemo(() => (
         resolvePersonaRouteScope(userProfile, characters, activeCharacterId)
     ), [activeCharacterId, characters, userProfile]);
@@ -174,6 +158,28 @@ const Chat: React.FC = () => {
     const char = activeCharacterId
         ? chatScopedCharacters.find(c => c.id === activeCharacterId)
         : personaScope.preferredActiveCharacter;
+    const importedHistoryScope = useMemo<HistoryScope | undefined>(() => {
+        if (!char) return undefined;
+        return strictRelationshipScopeForProfile(char.id, userProfile);
+    }, [
+        char?.id,
+        userProfile.activePersonaMaskId,
+        userProfile.activeProgressBundleId,
+        userProfile.personaMasks,
+        userProfile.progressBundles,
+    ]);
+    const key = JSON.stringify([userProfile.activeProgressBundleId, userProfile.activePersonaMaskId,
+        char?.id ?? activeCharacterId, Boolean(importedHistoryScope)]);
+    return <Chat key={key} char={char} chatScopedCharacters={chatScopedCharacters} importedHistoryScope={importedHistoryScope} />;
+}
+
+function Chat({ char, chatScopedCharacters, importedHistoryScope }: {
+    char?: CharacterProfile;
+    chatScopedCharacters: CharacterProfile[];
+    importedHistoryScope?: HistoryScope;
+}) {
+    const { characters, activeCharacterId: requestedId, setActiveCharacterId, updateCharacter, apiConfig, apiPresets, aiRuntimeRouting, closeApp, customThemes, addToast, userProfile, lastMsgTimestamp, groups, clearUnread, realtimeConfig, theme: rawOsTheme } = useOS();
+    const activeCharacterId = char?.id ?? requestedId;
     const unavailableRequestedCharacter = activeCharacterId
         ? characters.find(c => c.id === activeCharacterId)
         : undefined;
@@ -190,7 +196,7 @@ const Chat: React.FC = () => {
         routing: aiRuntimeRouting,
     }), [aiRuntimeRouting, apiConfig, apiPresets]);
     const [messages, setMessages] = useState<Message[]>([]);
-    const [totalMsgCount, setTotalMsgCount] = useState(0);
+    const [hasOlderMessages, setHasOlderMessages] = useState(false);
     const [visibleCount, setVisibleCount] = useState(30);
     const [input, setInput] = useState('');
     const [showPanel, setShowPanel] = useState<'none' | 'actions' | 'emojis' | 'chars'>('none');
@@ -206,14 +212,13 @@ const Chat: React.FC = () => {
     const lastMsgIdRef = useRef<number | null>(null);
     const scrollThrottleRef = useRef(0);
     const visibleCountRef = useRef(30);
-    const activeCharIdRef = useRef(activeCharacterId);
-    const charRef = useRef<typeof char>(null as any);
+    const historyRead = useRef<AbortController | null>(null);
+    const latestReload = useRef<((count: number) => Promise<void>) | null>(null);
 
     // Reply Logic
     const [replyTarget, setReplyTarget] = useState<Message | null>(null);
 
     const [modalType, setModalType] = useState<'none' | 'transfer' | 'emoji-import' | 'chat-settings' | 'message-options' | 'edit-message' | 'delete-emoji' | 'delete-category' | 'add-category' | 'history-manager' | 'archive-settings' | 'prompt-editor' | 'category-options' | 'category-visibility' | 'emoji-pack-manager'>('none');
-    const [allHistoryMessages, setAllHistoryMessages] = useState<Message[]>([]);
     const [transferAmt, setTransferAmt] = useState('');
     const [emojiImportText, setEmojiImportText] = useState('');
     const [settingsContextLimit, setSettingsContextLimit] = useState(500);
@@ -263,17 +268,7 @@ const Chat: React.FC = () => {
     // Which messages are currently showing "译" version (toggle state only, no API calls)
     const [showingTargetIds, setShowingTargetIds] = useState<Set<number>>(new Set());
 
-    charRef.current = char; // Keep ref in sync for async callbacks
-    const importedHistoryScope = useMemo<HistoryScope | undefined>(() => {
-        if (!char) return undefined;
-        return strictRelationshipScopeForProfile(char.id, userProfile);
-    }, [
-        char?.id,
-        userProfile.activePersonaMaskId,
-        userProfile.activeProgressBundleId,
-        userProfile.personaMasks,
-        userProfile.progressBundles,
-    ]);
+    const historyStart = char && chatHistoryStart(char, importedHistoryScope);
     const currentWakeupRules = useCallback((rules: CompanionWakeupRule[]) => {
         if (!importedHistoryScope) return [];
         return rules.filter(rule => {
@@ -295,7 +290,8 @@ const Chat: React.FC = () => {
         : appearancePresetId;
     const currentThemeId = osTheme.chatBubbleThemeId || presetThemeId;
     const activeTheme = useMemo(() => customThemes.find(t => t.id === currentThemeId) || PRESET_THEMES[currentThemeId] || PRESET_THEMES.default, [currentThemeId, customThemes]);
-    const draftKey = `chat_draft_${activeCharacterId}`;
+    // Legacy character-only drafts have no reliable mask. Leave them untouched.
+    const draftKey = importedHistoryScope && 'chat_draft_v2:' + chatScopeKey(importedHistoryScope);
     const autoReplyEnabled = char?.autoReplyEnabled !== false;
     const [companionWakeupActive, setCompanionWakeupActive] = useState(false);
     const [companionWakeupStatus, setCompanionWakeupStatus] = useState<CompanionWakeupStatus>(emptyCompanionWakeupStatus);
@@ -349,7 +345,17 @@ const Chat: React.FC = () => {
         emojis: aiVisibleEmojis,
         categories: visibleCategories,
         addToast,
-        setMessages,
+        setMessages: rows => {
+            // The model may have started before the cutoff or log visibility
+            // changed. Read under today's settings instead of applying that tail.
+            if (latestReload.current !== reloadMessages) {
+                void latestReload.current?.(visibleCountRef.current);
+                return;
+            }
+            // A late page must not overwrite an incoming reply.
+            historyRead.current?.abort();
+            setMessages(previous => mergeChatReplyTail(previous, rows, visibleCountRef.current));
+        },
         realtimeConfig,
         translationConfig: translationEnabled
             ? { enabled: true, sourceLang: translateSourceLang, targetLang: translateTargetLang }
@@ -403,7 +409,9 @@ const Chat: React.FC = () => {
             ];
             rules = rules.filter(rule => !isDuplicateBuiltInCareRule(char, rule, rules));
         }
-        const recent = await DB.getRecentMessagesByCharId(char.id, 120);
+        const recent = importedHistoryScope && rules.some(rule => rule.enabled)
+            ? await DB.getRecentMessagesByCharId(char.id, 120, m => belongsToChat(m, importedHistoryScope))
+            : [];
         const status = buildCompanionWakeupStatus(rules, Date.now(), recent);
         setCompanionWakeupActive(status.active);
         setCompanionWakeupStatus(status);
@@ -439,7 +447,9 @@ const Chat: React.FC = () => {
         for (const rule of mergedRules.filter(item => item.enabled && isDuplicateBuiltInCareRule(char, item, mergedRules))) {
             await DB.saveCompanionWakeupRule({ ...rule, enabled: false, updatedAt: now });
         }
-        const recent = await DB.getRecentMessagesByCharId(char.id, 120);
+        const recent = importedHistoryScope
+            ? await DB.getRecentMessagesByCharId(char.id, 120, m => belongsToChat(m, importedHistoryScope))
+            : [];
         const statusRules = [
             ...existing.filter(rule => !isObsoleteHeartbeatRule(char, rule)),
             ...rulesToSave,
@@ -514,11 +524,10 @@ const Chat: React.FC = () => {
         let voiceLineId: string | undefined;
         let content = '';
         if (settings.hiddenWordsEnabled && importedHistoryScope) {
-            const recentWakeups = (await DB.getRecentMessagesByCharId(char.id, 500))
+            const recentWakeups = (await DB.getRecentMessagesByCharId(char.id, 500, m => belongsToChat(m, importedHistoryScope)))
                 .filter(message => (
                     message.role === 'assistant'
                     && message.metadata?.source === 'companion_wakeup'
-                    && messageMatchesRelationshipScope(message, importedHistoryScope)
                 ));
             const usedComparables = new Set(recentWakeups.map(message => (
                 normalizeVoiceDirectWakeupComparable(String(message.content || ''), char, userProfile)
@@ -583,8 +592,7 @@ const Chat: React.FC = () => {
 
         setCompanionWakeupActive(true);
         setCompanionWakeupStatus(buildCompanionWakeupStatus(rules.map(rule => rule.id === effectiveRule.id ? effectiveRule : rule), now));
-        setMessages(prev => [...prev, { ...messagePayload, id: messageId }].slice(-visibleCountRef.current));
-        setTotalMsgCount(prev => prev + 1);
+        setMessages(prev => [...prev, { ...messagePayload, id: messageId }]);
         window.dispatchEvent(new CustomEvent('proactive-message-sent', {
             detail: { charId: char.id, charName: char.name, body: content.slice(0, 120), ruleId: effectiveRule.id },
         }));
@@ -757,60 +765,47 @@ const Chat: React.FC = () => {
     // How many messages to load per batch (initial load + each "load more" click)
     const LOAD_BATCH_SIZE = 30;
 
-    const reloadMessages = useCallback(async (requestedVisibleCount: number) => {
-        if (!activeCharacterId) return;
-
-        const charIdAtStart = activeCharacterId;
-        try {
-            const allMsgs = await DB.getMessagesByCharId(activeCharacterId);
-
-            // Guard against stale async results: if the user switched characters
-            // while the DB query was in flight, discard this result.
-            if (activeCharIdRef.current !== charIdAtStart) return;
-
-            // Use ref to always get the CURRENT char (avoids stale closure)
-            const currentChar = charRef.current;
-            const chatScopeMsgs = importedHistoryScope ? dedupeStarterMessages(allMsgs
-                .filter(message => messageMatchesRelationshipScope(message, importedHistoryScope))
-                .filter(m => m.metadata?.source !== 'date' && m.metadata?.source !== 'call')
-                .filter(m => !currentChar?.hideBeforeMessageId || m.id >= currentChar.hideBeforeMessageId)
-                .filter(m => !(currentChar?.hideSystemLogs && m.role === 'system' && m.type !== 'score_card'))) : [];
-
-            setTotalMsgCount(chatScopeMsgs.length);
-            setMessages(chatScopeMsgs.slice(-requestedVisibleCount));
-        } catch (e) {
-            // DB read failed — retry once after a short delay
-            if (activeCharIdRef.current !== charIdAtStart) return;
-            await new Promise(r => setTimeout(r, 200));
-            if (activeCharIdRef.current !== charIdAtStart) return;
-            try {
-                const retryMsgs = await DB.getMessagesByCharId(activeCharacterId);
-                if (activeCharIdRef.current !== charIdAtStart) return;
-                const currentChar = charRef.current;
-                const chatScopeMsgs = importedHistoryScope ? dedupeStarterMessages(retryMsgs
-                    .filter(message => messageMatchesRelationshipScope(message, importedHistoryScope))
-                    .filter(m => m.metadata?.source !== 'date' && m.metadata?.source !== 'call')
-                    .filter(m => !currentChar?.hideBeforeMessageId || m.id >= currentChar.hideBeforeMessageId)
-                    .filter(m => !(currentChar?.hideSystemLogs && m.role === 'system' && m.type !== 'score_card'))) : [];
-                setTotalMsgCount(chatScopeMsgs.length);
-                setMessages(chatScopeMsgs.slice(-requestedVisibleCount));
-            } catch { /* give up silently */ }
+    const reloadMessages = useCallback(async (count: number, displayed: Message[] = []): Promise<void> => {
+        if (latestReload.current !== reloadMessages) return latestReload.current?.(count);
+        historyRead.current?.abort();
+        if (!importedHistoryScope) {
+            setMessages([]);
+            setHasOlderMessages(false);
+            return;
         }
-    }, [activeCharacterId, importedHistoryScope]);
+        const controller = new AbortController();
+        historyRead.current = controller;
+        const options = {
+            displayed, beforeId: displayed[0]?.id, fromId: historyStart,
+            hideSystemLogs: char?.hideSystemLogs, signal: controller.signal,
+        };
+        for (let attempt = 0; attempt < 2 && !controller.signal.aborted; attempt++) {
+            try {
+                const page = await readChatWindow(importedHistoryScope, count - displayed.length, options);
+                if (controller.signal.aborted) return;
+                setHasOlderMessages(page.hasMore);
+                setMessages([...page.messages, ...displayed]);
+                return;
+            } catch {
+                if (!attempt) await new Promise(resolve => setTimeout(resolve, 200));
+                else if (!controller.signal.aborted) addToast('暂时无法读取聊天记录', 'error');
+            }
+        }
+    }, [importedHistoryScope, historyStart, char?.hideSystemLogs]);
+
+    useLayoutEffect(() => {
+        latestReload.current = reloadMessages;
+        void reloadMessages(visibleCountRef.current);
+        return () => {
+            latestReload.current = null;
+            historyRead.current?.abort();
+        };
+    }, [reloadMessages, lastMsgTimestamp]);
 
     useEffect(() => {
         if (activeCharacterId) {
-            // Update ref BEFORE any async work so stale reloadMessages calls
-            // from a previous character can detect the switch and bail out.
-            activeCharIdRef.current = activeCharacterId;
-
-            // Clear messages immediately to prevent showing stale chat from previous character
-            setMessages([]);
-            setTotalMsgCount(0);
-
-            reloadMessages(LOAD_BATCH_SIZE);
             loadEmojiData();
-            const savedDraft = localStorage.getItem(draftKey);
+            const savedDraft = draftKey && localStorage.getItem(draftKey);
             setInput(savedDraft || '');
             if (char) {
                 setSettingsContextLimit(char.contextLimit || 500);
@@ -833,19 +828,7 @@ const Chat: React.FC = () => {
             setSelectedMsgIds(new Set());
             setShowingTargetIds(new Set());
         }
-    }, [activeCharacterId, reloadMessages]);
-
-    // Load all messages when history-manager modal opens
-    useEffect(() => {
-        if (modalType === 'history-manager' && activeCharacterId) {
-            DB.getMessagesByCharId(activeCharacterId).then(allMsgs => {
-                const filtered = allMsgs
-                    .filter(m => m.metadata?.source !== 'date' && m.metadata?.source !== 'call')
-                    .filter(m => !(char?.hideSystemLogs && m.role === 'system' && m.type !== 'score_card'));
-                setAllHistoryMessages(filtered);
-            });
-        }
-    }, [modalType, activeCharacterId, char?.hideSystemLogs]);
+    }, [activeCharacterId]);
 
     useEffect(() => {
         const savedPrompts = localStorage.getItem('chat_archive_prompts');
@@ -861,12 +844,8 @@ const Chat: React.FC = () => {
     }, []);
 
     useEffect(() => {
-        if (activeCharacterId && lastMsgTimestamp > 0) {
-            reloadMessages(visibleCountRef.current);
-            clearUnread(activeCharacterId);
-        }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- clearUnread is stable (useCallback with []), omit to prevent stale-dep lint noise
-    }, [lastMsgTimestamp, activeCharacterId, reloadMessages, clearUnread]);
+        if (activeCharacterId && lastMsgTimestamp > 0) clearUnread(activeCharacterId);
+    }, [lastMsgTimestamp, activeCharacterId, clearUnread]);
 
     useEffect(() => {
         visibleCountRef.current = visibleCount;
@@ -899,6 +878,7 @@ const Chat: React.FC = () => {
 
     const handleInputChange = (val: string) => {
         setInput(val);
+        if (!draftKey) return;
         if (val.trim()) localStorage.setItem(draftKey, val);
         else localStorage.removeItem(draftKey);
     };
@@ -917,8 +897,16 @@ const Chat: React.FC = () => {
     // Reflow may add lines without changing any message IDs.
     useLayoutEffect(() => {
         const pane = scrollRef.current;
-        if (pane && atChatEnd.current) pane.scrollTop = pane.scrollHeight;
-    }, [actionNarration, splitBubbles]);
+        if (!pane) return;
+        const followEnd = () => {
+            if (atChatEnd.current) pane.scrollTop = pane.scrollHeight;
+        };
+        followEnd();
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(followEnd);
+        observer.observe(pane);
+        return () => observer.disconnect();
+    }, [actionNarration, splitBubbles, selectionMode, activeCharacterId]);
 
     useEffect(() => {
         if (isTyping && scrollRef.current && !selectionMode) {
@@ -972,7 +960,7 @@ const Chat: React.FC = () => {
         const text = customContent || input.trim();
         const type = customType || 'text';
 
-        if (!customContent) { setInput(''); localStorage.removeItem(draftKey); }
+        if (!customContent) { setInput(''); if (draftKey) localStorage.removeItem(draftKey); }
         
         if (type === 'image') {
             const recentChat = messages.slice(-10).map(m => {
@@ -1015,12 +1003,12 @@ const Chat: React.FC = () => {
         await reloadMessages(visibleCountRef.current);
         setShowPanel('none');
 
-        if (apiConfig.baseUrl && !isTyping && autoReplyEnabled) {
-            const updatedMessages = (await DB.getMessagesByCharId(char.id))
-                .filter(message => importedHistoryScope
-                    ? messageMatchesRelationshipScope(message, importedHistoryScope)
-                    : false)
-                .slice(-visibleCountRef.current);
+        if (apiConfig.baseUrl && !isTyping && autoReplyEnabled && importedHistoryScope) {
+            const updatedMessages = await DB.getRecentMessagesByCharId(
+                char.id, Math.min(visibleCountRef.current, char.contextLimit || 500),
+                message => isChatContextMessage(message, importedHistoryScope),
+                { fromId: historyStart },
+            );
             const contextMessages = await withImportedHistoryContext(updatedMessages);
             void triggerAI(contextMessages);
         }
@@ -1379,38 +1367,34 @@ const Chat: React.FC = () => {
     };
 
     const handleClearHistory = async () => {
-        if (!char) return;
-        if (preserveContext) {
-            const allMessages = await DB.getMessagesByCharId(char.id);
-            const toKeep = allMessages.slice(-10);
-            const toKeepIds = new Set(toKeep.map(m => m.id));
-            const toDelete = allMessages.filter(m => !toKeepIds.has(m.id));
-            if (toDelete.length === 0) {
-                addToast('消息太少，无需清理', 'info');
-                return;
-            }
-            await DB.deleteMessages(toDelete.map(m => m.id));
-            setMessages(toKeep);
-            setTotalMsgCount(toKeep.length);
-            setVisibleCount(LOAD_BATCH_SIZE);
-            visibleCountRef.current = LOAD_BATCH_SIZE;
-            addToast(`已清理 ${toDelete.length} 条历史，保留最近10条`, 'success');
-        } else {
-            await DB.clearMessages(char.id);
-            setMessages([]);
-            setTotalMsgCount(0);
-            setVisibleCount(LOAD_BATCH_SIZE);
-            visibleCountRef.current = LOAD_BATCH_SIZE;
-            addToast('已清空', 'success');
+        if (!char || !importedHistoryScope) return;
+        const rows = (await DB.getMessagesByCharId(char.id))
+            .filter(message => belongsToChat(message, importedHistoryScope));
+        const toDelete = preserveContext ? rows.slice(0, -10) : rows;
+        if (!toDelete.length) {
+            addToast('消息太少，无需清理', 'info');
+            return;
         }
+        await DB.deleteMessages(toDelete.map(message => message.id));
+        setVisibleCount(LOAD_BATCH_SIZE);
+        visibleCountRef.current = LOAD_BATCH_SIZE;
+        await reloadMessages(LOAD_BATCH_SIZE);
+        addToast(preserveContext ? `已清理 ${toDelete.length} 条历史，保留最近10条` : '已清空当前对话', 'success');
         setModalType('none');
     };
 
-    const handleSetHistoryStart = (messageId: number | undefined) => {
-        if (!char) return;
-        updateCharacter(char.id, { hideBeforeMessageId: messageId });
+    const handleSetHistoryStart = (message?: Message) => {
+        if (!char || !importedHistoryScope) return;
+        const chatHistoryStarts = chatHistoryStartsAfterSelection(char, importedHistoryScope, message);
+        if (!chatHistoryStarts) return;
+        historyRead.current?.abort();
+        setReplyTarget(null);
+        setSelectedMessage(null);
+        setSelectionMode(false);
+        setSelectedMsgIds(new Set());
+        updateCharacter(char.id, { chatHistoryStarts });
         setModalType('none');
-        addToast(messageId ? '已隐藏历史消息' : '已恢复全部历史记录', 'success');
+        addToast(message ? '已隐藏历史消息' : '已恢复当前对话的历史记录', 'success');
     };
 
     const handleFullArchive = async () => {
@@ -1418,10 +1402,11 @@ const Chat: React.FC = () => {
             addToast('请先配置 API Key', 'error');
             return;
         }
+        if (!importedHistoryScope) return;
         const allMessages = await DB.getMessagesByCharId(char.id);
         const msgsByDate: Record<string, Message[]> = {};
         allMessages
-        .filter(m => !char.hideBeforeMessageId || m.id >= char.hideBeforeMessageId)
+        .filter(m => isChatContextMessage(m, importedHistoryScope, historyStart))
         .forEach(m => {
             const d = new Date(m.timestamp);
             const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -1527,7 +1512,6 @@ const Chat: React.FC = () => {
         const sourceIdSet = new Set(sourceIds);
         await DB.deleteMessages(sourceIds);
         setMessages(prev => prev.filter(m => !sourceIdSet.has(m.id)));
-        setTotalMsgCount(prev => Math.max(0, prev - sourceIds.length));
         setModalType('none');
         setSelectedMessage(null);
         addToast(sourceIds.length > 1 ? '这次回复已删除' : '消息已删除', 'success');
@@ -1542,9 +1526,6 @@ const Chat: React.FC = () => {
         setMessages(prev => prev
             .filter(m => !extraIdSet.has(m.id))
             .map(m => m.id === primaryId ? { ...m, content: editContent } : m));
-        if (extraIds.length > 0) {
-            setTotalMsgCount(prev => Math.max(0, prev - extraIds.length));
-        }
         setModalType('none');
         setSelectedMessage(null);
         addToast('消息已修改', 'success');
@@ -1609,7 +1590,6 @@ const Chat: React.FC = () => {
         const deleteCount = selectedMsgIds.size;
         await DB.deleteMessages(Array.from(selectedMsgIds));
         setMessages(prev => prev.filter(m => !selectedMsgIds.has(m.id)));
-        setTotalMsgCount(prev => Math.max(0, prev - deleteCount));
         addToast(`已删除 ${deleteCount} 条消息`, 'success');
         setSelectionMode(false);
         setSelectedMsgIds(new Set());
@@ -1689,20 +1669,17 @@ const Chat: React.FC = () => {
         setSelectedMsgIds(new Set());
     };
 
-    const visibleSourceMessages = useMemo(() => dedupeStarterMessages(messages
-        .filter(m => m.metadata?.source !== 'date' && m.metadata?.source !== 'call')
-        .filter(m => !m.metadata?.proactiveHint) // Hide proactive system hints
-        .filter(m => !char?.hideBeforeMessageId || m.id >= char.hideBeforeMessageId)
-        .filter(m => { if (char?.hideSystemLogs && m.role === 'system' && m.type !== 'score_card') return false; return true; })
-        ).slice(-visibleCount),
-        [messages, char?.id, char?.hideBeforeMessageId, char?.hideSystemLogs, visibleCount]);
+    const scopedRows = useMemo(() => importedHistoryScope
+        ? visibleChatRows(messages, importedHistoryScope, char?.hideSystemLogs, historyStart) : [],
+        [messages, importedHistoryScope, char?.hideSystemLogs, historyStart]);
+    const visibleSourceMessages = useMemo(() => scopedRows.slice(-visibleCount), [scopedRows, visibleCount]);
 
     const displayMessages = useMemo(
         () => mergeAssistantRepliesForPresentation(visibleSourceMessages, chatReplyMode),
         [visibleSourceMessages, chatReplyMode],
     );
 
-    const collapsedCount = Math.max(0, totalMsgCount - visibleSourceMessages.length);
+    const hasMore = hasOlderMessages || scopedRows.length > visibleCount;
 
     // Reset active category if it becomes invisible for the current character
     useEffect(() => {
@@ -1833,7 +1810,7 @@ const Chat: React.FC = () => {
                 archivePrompts={archivePrompts} selectedPromptId={selectedPromptId} setSelectedPromptId={setSelectedPromptId}
                 editingPrompt={editingPrompt} setEditingPrompt={setEditingPrompt} isSummarizing={isSummarizing}
                 selectedMessage={selectedMessage} selectedEmoji={selectedEmoji} activeCharacter={char} messages={messages}
-                allHistoryMessages={allHistoryMessages}
+                historyScope={importedHistoryScope}
                 
                 newCategoryName={newCategoryName} setNewCategoryName={setNewCategoryName} onAddCategory={handleAddCategory}
                 selectedCategory={selectedCategory}
@@ -1916,14 +1893,14 @@ const Chat: React.FC = () => {
                         onInitialLoaded={handleImportedHistoryInitialLoaded}
                     />
                 )}
-                {collapsedCount > 0 && (
+                {hasMore && (
                     <div className="relative z-10 flex justify-center mb-6">
                         <button onClick={async () => {
                             const nextVisibleCount = visibleCount + LOAD_BATCH_SIZE;
                             visibleCountRef.current = nextVisibleCount;
                             setVisibleCount(nextVisibleCount);
-                            await reloadMessages(nextVisibleCount);
-                        }} className="px-4 py-2 bg-white/50 backdrop-blur-sm rounded-full text-xs text-slate-500 shadow-sm border border-white hover:bg-white transition-colors">加载历史消息 ({collapsedCount})</button>
+                            await reloadMessages(nextVisibleCount, visibleSourceMessages);
+                        }} className="px-4 py-2 bg-white/50 backdrop-blur-sm rounded-full text-xs text-slate-500 shadow-sm border border-white hover:bg-white transition-colors">加载历史消息（已显示 {visibleSourceMessages.length} 条）</button>
                     </div>
                 )}
 
@@ -2205,6 +2182,4 @@ const Chat: React.FC = () => {
             </Modal>
         </div>
     );
-};
-
-export default Chat;
+}

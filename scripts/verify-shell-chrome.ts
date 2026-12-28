@@ -1,4 +1,12 @@
 import assert from 'node:assert/strict';
+import { iosKeyboardVisible } from '../utils/iosStandalone';
+
+assert.equal(iosKeyboardVisible(true, true, 844, 480), true);
+assert.equal(iosKeyboardVisible(true, true, 390, 180), true);
+assert.equal(iosKeyboardVisible(true, true, 844, 844), false);
+assert.equal(iosKeyboardVisible(true, false, 844, 480), false);
+assert.equal(iosKeyboardVisible(true, true, 844, 480, 2), false);
+assert.equal(iosKeyboardVisible(false, true, 844, 480), false);
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {

@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { DB } from '../utils/db.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { CharacterProfile, Message, UserProfile } from '../types.ts';
@@ -158,6 +159,25 @@ assert.ok(mainChatText.includes('早上好，今天过得怎么样？'));
 assert.ok(mainChatText.includes('[旧日档案·非当前状态]'));
 assert.ok(!mainChatText.includes('用户消失了很久'), 'historical timestamps must not create a live time-gap reaction');
 
+const reply = { ...liveMessage, replyTo: { id: liveMessage.id - 1, content: '已隐藏引用', name: '旧消息' } };
+const project = (start?: number) => JSON.stringify(ChatPrompts.buildMessageHistory(
+    [reply], 1, { ...fixtureCharacter, hideBeforeMessageId: start }, fixtureUser, [],
+).apiMessages);
+assert.doesNotMatch(project(liveMessage.id), /已隐藏引用/);
+assert.match(project(), /已隐藏引用/);
+
+const recent = DB.getRecentMessagesByCharId;
+let unrequestedReads = 0;
+DB.getRecentMessagesByCharId = async () => { unrequestedReads++; return [liveMessage]; };
+try {
+    await selectWorldlineMemoryContext({
+        char: fixtureCharacter, user: fixtureUser, mode: 'proactive_letter', surface: 'proactive_letter',
+        relationshipScope: source.scope, currentMessages: [], query: '', budgetChars: 1000,
+    });
+    assert.equal(unrequestedReads, 0, 'an explicitly empty relationship must stay empty');
+} finally {
+    DB.getRecentMessagesByCharId = recent;
+}
 const worldlineContext = await selectWorldlineMemoryContext({
     char: fixtureCharacter,
     user: fixtureUser,

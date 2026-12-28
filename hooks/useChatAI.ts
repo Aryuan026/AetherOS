@@ -11,12 +11,13 @@ import { ContextBuilder } from '../utils/context';
 import { loadMemoryDMSettings, runMemoryDMPass, selectWorldlineMemoryContext } from '../utils/memoryCore';
 import {
     filterCurrentStateMessages,
+    isChatFailureNotice,
     isHistoricalContextMessage,
-    messageMatchesRelationshipScope,
     relationshipScopeFromMessage,
     selectEmotionEvaluationMessages,
     strictRelationshipScopeForProfile,
 } from '../utils/messageContext';
+import { chatHistoryStart, isVisibleChatMessage, isChatContextMessage } from '../utils/chatHistory';
 import { createAssistantResponseId, splitChatReplyText } from '../utils/chatReplyMode';
 import {
     buildCompanionInteractionQualityProjection,
@@ -343,7 +344,7 @@ export const useChatAI = ({
     };
 
     const triggerAI = async (
-        currentMsgs: Message[],
+        inputMessages: Message[],
         overrideApiConfig?: { baseUrl: string; apiKey: string; model: string },
         runtimeOptions?: {
             transientBehaviorBoundaryRules?: readonly CharacterBehaviorBoundaryRule[];
@@ -358,6 +359,7 @@ export const useChatAI = ({
         setIsTyping(true);
         setRecallStatus('');
 
+        const currentMsgs = inputMessages.filter(message => !isChatFailureNotice(message));
         const importedHistoryMessages = currentMsgs.filter(isHistoricalContextMessage);
         const initiatingUserMessage = [...filterCurrentStateMessages(currentMsgs)]
             .reverse()
@@ -367,19 +369,17 @@ export const useChatAI = ({
             : undefined;
         const selectorRelationshipScope = initiatingRelationshipScope
             || strictRelationshipScopeForProfile(char.id, userProfile);
-        const readScopedAllMessages = async (): Promise<Message[]> => {
-            if (!selectorRelationshipScope) return [];
-            const allMessages = await DB.getMessagesByCharId(char.id);
-            return allMessages
-                .filter(message => messageMatchesRelationshipScope(message, selectorRelationshipScope))
-                .filter(message => message.metadata?.hidden !== true)
-                .filter(message => message.metadata?.proactiveHint !== true)
-                .filter(message => message.metadata?.source !== 'date' && message.metadata?.source !== 'call')
-                .filter(message => !char.hideBeforeMessageId || message.id >= char.hideBeforeMessageId);
-        };
-        const readScopedRecentMessages = async (limit: number): Promise<Message[]> => {
-            return (await readScopedAllMessages()).slice(-limit);
-        };
+        // A manual continuation can start with an empty transcript. Capture
+        // its relation for persistence only, never as an initiating user.
+        const replyScope = initiatingUserMessage ? initiatingRelationshipScope : selectorRelationshipScope;
+        const hideBeforeMessageId = chatHistoryStart(char, selectorRelationshipScope);
+        const visibleInThread = (message: Message) => !!selectorRelationshipScope
+            && isChatContextMessage(message, selectorRelationshipScope, hideBeforeMessageId);
+        const readScopedRecentMessages = (limit: number, forContext = false) => selectorRelationshipScope
+            ? DB.getRecentMessagesByCharId(char.id, limit, forContext ? visibleInThread
+                : message => isVisibleChatMessage(message, selectorRelationshipScope, char.hideSystemLogs, hideBeforeMessageId),
+                { fromId: hideBeforeMessageId })
+            : Promise.resolve([]);
         const assistantResponseId = createAssistantResponseId();
         const historyTailBatchIds = [...new Set(importedHistoryMessages
             .map(message => message.metadata?.historyBatchId)
@@ -391,7 +391,7 @@ export const useChatAI = ({
             metadata: {
                 ...(message.metadata || {}),
                 temporalClass: 'live',
-                relationshipScope: initiatingRelationshipScope || null,
+                relationshipScope: replyScope || null,
                 historyTailContinuation: importedHistoryMessages.length > 0 || undefined,
                 historyTailBatchIds: historyTailBatchIds.length > 0 ? historyTailBatchIds : undefined,
                 assistantResponseId,
@@ -573,22 +573,15 @@ export const useChatAI = ({
                 message.metadata?.source === 'history_import_tail'
             ));
             const providedLiveMessages = currentMsgs.filter(message => (
-                message.metadata?.source !== 'history_import_tail'
-                && message.metadata?.hidden !== true
-                && message.metadata?.proactiveHint !== true
-                && message.metadata?.source !== 'date'
-                && message.metadata?.source !== 'call'
-                && (!char.hideBeforeMessageId || message.id >= char.hideBeforeMessageId)
+                !isHistoricalContextMessage(message) && visibleInThread(message)
             ));
             let deliveredLiveMessages = providedLiveMessages.slice(-limit);
             let earlierQuoteMarkdown = '';
             let recentPlayerQuote = '';
             if (selectorRelationshipScope && char.id) {
                 try {
-                    const fullHistory = await readScopedAllMessages();
                     const continuity = await prepareChatConversationContinuity({
                         scope: selectorRelationshipScope,
-                        messages: fullHistory,
                         promptText: systemPrompt,
                         messageLimit: limit,
                         apiConfig: effectiveApi,
@@ -597,7 +590,7 @@ export const useChatAI = ({
                         earlierQuoteRecall: char.earlierQuoteRecallEnabled === true,
                         currentUserMessageId: initiatingUserMessage?.id,
                         earlierQuoteWeeks: char.earlierQuoteRecallWeeks,
-                        hideBeforeMessageId: char.hideBeforeMessageId,
+                        hideBeforeMessageId,
                     });
                     deliveredLiveMessages = continuity.recentMessages;
                     earlierQuoteMarkdown = continuity.earlierQuoteMarkdown;
@@ -988,8 +981,9 @@ export const useChatAI = ({
                 type: 'text',
                 content: `[连接中断: ${e.message}]`,
                 metadata: {
+                    source: 'chat_connection_error',
                     temporalClass: 'live',
-                    relationshipScope: initiatingRelationshipScope || null,
+                    relationshipScope: replyScope || null,
                 },
             });
             setMessages(await readScopedRecentMessages(200));
@@ -1015,7 +1009,7 @@ export const useChatAI = ({
                         },
                     }));
 
-                    const latestMessages = await readScopedRecentMessages(200);
+                    const latestMessages = await readScopedRecentMessages(200, true);
                     const currentStateEmotionMessages = selectEmotionEvaluationMessages(latestMessages);
                     if (
                         afterDecay.emotionConfig?.enabled !== false

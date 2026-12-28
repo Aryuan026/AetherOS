@@ -135,9 +135,19 @@ export const sameMessageRelationshipScope = (
     && left.charId === right.charId
 );
 
+// Local connection failures remain visible in the transcript. Only old Chat
+// rows without a source need the exact legacy envelope check.
+export const isChatFailureNotice = (
+    message: Pick<Message, 'metadata'> & Partial<Pick<Message, 'role' | 'type' | 'content'>>,
+): boolean => message.role === 'system' && message.type === 'text' && (
+    message.metadata?.source === 'chat_connection_error'
+    || (!message.metadata?.source && message.metadata?.temporalClass === 'live'
+        && /^\[连接中断: [\s\S]*\]$/.test(message.content ?? ''))
+);
+
 export const filterCurrentStateMessages = <T extends Pick<Message, 'metadata'>>(
     messages: T[],
-): T[] => messages.filter(message => !isHistoricalContextMessage(message));
+): T[] => messages.filter(message => !isHistoricalContextMessage(message) && !isChatFailureNotice(message));
 
 export const selectEmotionEvaluationMessages = <T extends Pick<Message, 'metadata'>>(
     messages: T[],

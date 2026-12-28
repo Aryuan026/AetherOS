@@ -546,7 +546,7 @@ const Settings: React.FC = () => {
             </div>
 
             <p className="mb-3 rounded-xl bg-blue-50/70 px-3 py-2 text-[10px] leading-relaxed text-blue-600">
-                普通 ZIP 不需要密码，也不会自动上传；下载后放在你自己的设备里即可。
+                备份 ZIP 未加密，不会自动上传。整合和纯文字备份都可能包含聊天记录、API 配置及密钥，请妥善保管，不要分享。
             </p>
             
             <div className="mb-3">
@@ -580,7 +580,7 @@ const Settings: React.FC = () => {
             
             <p className="text-[10px] text-slate-400 px-1 mb-4 leading-relaxed">
                 • <b>整合导出</b>: 一次性导出所有数据（文字+媒体），适合设备性能充足的用户。<br/>
-                • <b>纯文字备份</b>: 包含所有聊天记录、角色设定、剧情数据。所有图片会被移除（减小体积）。<br/>
+                • <b>纯文字备份</b>: 恢复时聊天和设定会回到备份时点。可保留本机匹配的图片和相册新增照片。换机请用整合备份或另备媒体包。<br/>
                 • <b>媒体与美化素材</b>: 导出相册、表情包、聊天图片、头像、主题气泡、壁纸、图标等图片资源和外观配置。<br/>
                 • 兼容旧版 JSON 备份文件的导入。
             </p>

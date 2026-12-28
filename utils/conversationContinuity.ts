@@ -2,6 +2,9 @@ import type { APIConfig, Message } from '../types.ts';
 import type { HistoryScope } from '../domain/historyImport/types.ts';
 import {
   CHAT_CONTINUITY_PROMPT_VERSION,
+  CHAT_CONTINUITY_SUMMARY_BATCH_TOKENS,
+  estimateConversationMessagesTokens,
+  estimateConversationTokens,
   CHAT_CONTINUITY_RECENT_TURNS,
   CHAT_EARLIER_QUOTE_MAX_CHARS,
   CHAT_EARLIER_QUOTE_REFERENCE_WRAPPER_CHARS,
@@ -29,13 +32,11 @@ import {
   type ConversationTurn,
   type EarlierConversationQuoteSelection,
 } from '../domain/conversationContinuity/index.ts';
-import {
-  isHistoricalContextMessage,
-  messageMatchesRelationshipScope,
-  originalChatProviderText,
-} from './messageContext.ts';
+import { isHistoricalContextMessage, originalChatProviderText } from './messageContext.ts';
+import { isChatContextMessage } from './chatHistory.ts';
 import {
   DB,
+  CHAT_PREFIX_REVISION,
   type BoundedMessageScanTruncation,
 } from './db.ts';
 import { safeFetchJson } from './safeApi.ts';
@@ -192,6 +193,9 @@ const summarizeTurns = async (input: {
     userName: input.userName,
     characterName: input.characterName,
   });
+  if (estimateConversationTokens(prompt) > CHAT_CONTINUITY_SUMMARY_BATCH_TOKENS) {
+    throw new Error('聊天接续请求超过整理预算');
+  }
   const data = await safeFetchJson(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -233,13 +237,7 @@ const isEarlierQuoteRecallMessage = (
   hideBeforeMessageId?: number,
 ): boolean => (
   !isHistoricalContextMessage(message)
-  && !message.groupId
-  && messageMatchesRelationshipScope(message, scope)
-  && message.metadata?.hidden !== true
-  && message.metadata?.proactiveHint !== true
-  && message.metadata?.source !== 'date'
-  && message.metadata?.source !== 'call'
-  && (!hideBeforeMessageId || message.id >= hideBeforeMessageId)
+  && isChatContextMessage(message, scope, hideBeforeMessageId)
 );
 
 export const buildEarlierQuoteRecallTurns = (input: {
@@ -313,9 +311,21 @@ export const readEarlierQuoteRecallWindow = async (input: {
   };
 };
 
+// Only metadata for the last successfully validated prefix. Cold loads and
+// any non-append write go through the full source fingerprint again.
+let lastPrefix: {
+  id: string;
+  cutoff?: number;
+  revision: string | null;
+  through: number;
+  fingerprint: string;
+  count: number;
+  tokens: number;
+} | undefined;
+
 export const prepareChatConversationContinuity = async (input: {
   scope: HistoryScope;
-  messages: readonly Message[];
+  messages?: readonly Message[];
   promptText: string;
   messageLimit: number;
   apiConfig: APIConfig;
@@ -332,19 +342,34 @@ export const prepareChatConversationContinuity = async (input: {
   hideBeforeMessageId?: number;
   now?: number;
 }): Promise<PreparedChatConversationContinuity> => {
-  const scopedLiveMessages = input.messages.filter(message => (
-    !isHistoricalContextMessage(message)
-    && messageMatchesRelationshipScope(message, input.scope)
-    && message.metadata?.hidden !== true
-    && message.metadata?.proactiveHint !== true
-    && message.metadata?.source !== 'date'
-    && message.metadata?.source !== 'call'
-  ));
-  const plan = planConversationContinuity({
-    messages: scopedLiveMessages,
-    promptText: input.promptText,
-    messageLimit: input.messageLimit,
+  const accept = (message: Message) => isEarlierQuoteRecallMessage(message, input.scope, input.hideBeforeMessageId);
+  const revision = input.messages ? undefined : await DB.getAssetRaw(CHAT_PREFIX_REVISION).catch(() => undefined);
+  const cached = lastPrefix;
+  let prefix: typeof lastPrefix;
+  let storedCapsule: ConversationContinuityCapsule | null = null;
+  let scopedLiveMessages: Message[] = [];
+  const planFor = () => planConversationContinuity({
+    messages: scopedLiveMessages, promptText: input.promptText, messageLimit: input.messageLimit, prefix,
   });
+  if (cached && revision !== undefined && revision === cached.revision
+      && cached.id === capsuleAssetId(input.scope) && cached.cutoff === input.hideBeforeMessageId) {
+    storedCapsule = await loadChatContinuityCapsule(input.scope).catch(() => null);
+    if (storedCapsule?.throughMessageId === cached.through && storedCapsule.sourceFingerprint === cached.fingerprint
+        && storedCapsule.schemaVersion === 1 && storedCapsule.surface === 'chat'
+        && storedCapsule.promptVersion === CHAT_CONTINUITY_PROMPT_VERSION && storedCapsule.summary?.trim()
+        && capsuleAssetId(storedCapsule.scope) === cached.id) {
+      scopedLiveMessages = await DB.getRecentMessagesByCharId(
+        input.scope.charId, Number.MAX_SAFE_INTEGER, accept, { fromId: cached.through + 1 },
+      );
+      if (revision === await DB.getAssetRaw(CHAT_PREFIX_REVISION).catch(() => undefined)) prefix = cached;
+    }
+  }
+  let plan = prefix && planFor();
+  if (!plan || plan.trigger === 'none' || plan.turns.length < CHAT_CONTINUITY_RECENT_TURNS) {
+    prefix = undefined;
+    scopedLiveMessages = (input.messages ?? await DB.getMessagesByCharId(input.scope.charId)).filter(accept);
+    plan = planFor();
+  }
   const earlierQuoteEnabled = input.earlierQuoteRecall === true;
   const earlierQuoteWeeks = normalizeEarlierQuoteWeeks(input.earlierQuoteWeeks);
   let latestUserMessage: Message | undefined;
@@ -463,7 +488,7 @@ export const prepareChatConversationContinuity = async (input: {
         estimatorId: CONVERSATION_TOKEN_ESTIMATOR_ID,
         trigger: plan.trigger,
         estimatedInputTokens: plan.estimatedInputTokens,
-        rawMessageCount: scopedLiveMessages.length,
+        rawMessageCount: scopedLiveMessages.length + (prefix?.count ?? 0),
         deliveredMessageCount: recentMessages.length,
         summaryPasses: 0,
         usedExistingCapsule: false,
@@ -474,9 +499,8 @@ export const prepareChatConversationContinuity = async (input: {
     };
   };
 
-  let storedCapsule: ConversationContinuityCapsule | null;
   try {
-    storedCapsule = await loadChatContinuityCapsule(input.scope);
+    if (!prefix) storedCapsule = await loadChatContinuityCapsule(input.scope);
   } catch (error) {
     unavailableSources.push('capsule');
     console.warn('[Chat Continuity] Capsule read failed; using the bounded tail and available quotes:', error);
@@ -487,18 +511,22 @@ export const prepareChatConversationContinuity = async (input: {
     return withoutCapsule(scopedLiveMessages, false);
   }
   const targetMessages = plan.compactableMessages;
-  const targetThroughMessageId = targetMessages[targetMessages.length - 1]?.id;
+  const targetThroughMessageId = targetMessages[targetMessages.length - 1]?.id ?? prefix?.through;
   if (!targetThroughMessageId) return withoutCapsule(scopedLiveMessages, false);
 
   const storedSourceMessages = storedCapsule
     ? messagesThrough(scopedLiveMessages, storedCapsule.throughMessageId)
     : [];
-  const storedCapsuleIsValid = isConversationContinuityCapsuleValid({
+  // A deletion at the tail can move the ten-turn boundary backwards.
+  // Never relabel the old note as covering fewer turns than it actually saw.
+  const storedCapsuleIsValid = !!prefix || (plan.compactableTurns.some(
+    turn => turn.lastMessageId === storedCapsule?.throughMessageId,
+  ) && isConversationContinuityCapsuleValid({
     capsule: storedCapsule,
     scope: input.scope,
     surface: 'chat',
     summarizedMessages: storedSourceMessages,
-  });
+  }));
   const validStoredCapsule = storedCapsuleIsValid ? storedCapsule! : undefined;
 
   let summary = validStoredCapsule?.summary || '';
@@ -507,8 +535,10 @@ export const prepareChatConversationContinuity = async (input: {
     : [...plan.compactableTurns];
   let summaryPasses = 0;
 
+  const batches = splitConversationTurnsForSummary(deltaTurns, summary, input.userName, input.characterName);
   try {
-    for (const batch of splitConversationTurnsForSummary(deltaTurns)) {
+    if (!batches) throw new Error('单轮超出接续预算，保留原记录和最近完整轮次');
+    for (const batch of batches) {
       const result = await summarizeTurns({
         apiConfig: input.apiConfig,
         turns: batch,
@@ -526,7 +556,7 @@ export const prepareChatConversationContinuity = async (input: {
     }
 
     if (!summary) throw new Error('聊天接续便签为空');
-    const fingerprint = fingerprintConversationMessages(targetMessages);
+    const fingerprint = fingerprintConversationMessages(targetMessages, prefix?.fingerprint);
     const reuse = summaryPasses === 0 && validStoredCapsule?.throughMessageId === targetThroughMessageId
       && validStoredCapsule.sourceFingerprint === fingerprint;
     const capsule: ConversationContinuityCapsule = reuse ? validStoredCapsule : {
@@ -541,6 +571,14 @@ export const prepareChatConversationContinuity = async (input: {
       updatedAt: input.now ?? Date.now(),
     };
     if (!reuse) await saveChatContinuityCapsule(capsule);
+    if (revision !== undefined) {
+      lastPrefix = {
+        id: capsuleAssetId(input.scope), cutoff: input.hideBeforeMessageId, revision,
+        through: targetThroughMessageId, fingerprint,
+        count: (prefix?.count ?? 0) + targetMessages.length,
+        tokens: (prefix?.tokens ?? 0) + estimateConversationMessagesTokens(targetMessages),
+      };
+    }
     const earlierQuote = earlierQuoteFor(plan.recentMessages);
     const recentPlayerQuote = recentPlayerQuoteFor(earlierQuote, plan.recentMessages);
     return {
@@ -553,7 +591,7 @@ export const prepareChatConversationContinuity = async (input: {
         estimatorId: CONVERSATION_TOKEN_ESTIMATOR_ID,
         trigger: plan.trigger,
         estimatedInputTokens: plan.estimatedInputTokens,
-        rawMessageCount: scopedLiveMessages.length,
+        rawMessageCount: scopedLiveMessages.length + (prefix?.count ?? 0),
         deliveredMessageCount: plan.recentMessages.length,
         summaryPasses,
         compactedThroughMessageId: targetThroughMessageId,
@@ -566,7 +604,7 @@ export const prepareChatConversationContinuity = async (input: {
   } catch (error) {
     console.warn('[Chat Continuity] Could not refresh the continuity capsule:', error);
     const fallbackCapsule = validStoredCapsule;
-    const fallbackMessages = fallbackCapsule
+    const fallbackMessages = !batches ? [...plan.recentMessages] : fallbackCapsule
       ? scopedLiveMessages.filter(message => message.id > fallbackCapsule.throughMessageId)
       : scopedLiveMessages.slice(-Math.max(1, input.messageLimit));
     const earlierQuote = earlierQuoteFor(fallbackMessages);
@@ -581,7 +619,7 @@ export const prepareChatConversationContinuity = async (input: {
         estimatorId: CONVERSATION_TOKEN_ESTIMATOR_ID,
         trigger: plan.trigger,
         estimatedInputTokens: plan.estimatedInputTokens,
-        rawMessageCount: scopedLiveMessages.length,
+        rawMessageCount: scopedLiveMessages.length + (prefix?.count ?? 0),
         deliveredMessageCount: fallbackMessages.length,
         summaryPasses,
         compactedThroughMessageId: fallbackCapsule?.throughMessageId,
