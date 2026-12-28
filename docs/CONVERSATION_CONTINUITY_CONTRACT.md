@@ -36,8 +36,10 @@ the final observation when available.
 
 The current dialogue API updates the capsule only when new turns are about to
 leave the raw tail. It merges the previous capsule with the newly compacted
-turns in bounded batches; it does not summarize the whole relationship every
-round. A failed summary never deletes or rewrites source messages. Chat then
+turns in complete batches. The 6,000 estimated token limit includes prompt,
+speaker labels, timestamps and prior note. A turn that cannot fit stops the
+batch before any request. The last verified note and the ten recent turns
+remain available. No coverage advances past the oversized turn. A failed summary never deletes or rewrites source messages. Chat then
 uses the last valid capsule plus its unsummarized delta, or the pre-existing
 bounded raw tail when no valid capsule exists.
 
@@ -241,10 +243,14 @@ empty quote block and leave the existing capsule/fallback path intact. With
 the setting off there is no new bounded recall read; with it on there is at
 most one bounded local read and no extra network fetch.
 
-This bounded recall does not replace or repair Chat continuity's existing
-`fullHistory`/`getAll` long-history path. That debt, the capsule/fingerprint
-semantics and the summary protocol are unchanged; only the additional
-earlier-quote lookback is bounded in this checkpoint.
+Recall is independent of continuity. A cold send still checks the complete
+scoped history. After that check the current page remembers the coverage,
+fingerprint and totals for one prefix, without retaining its source text.
+An unchanged capsule, relationship, cutoff and edit revision allow the next
+send to read just the tail. Editing, deleting and restoring invalidate the
+prefix inside the message transaction. A larger limit can require a cold read.
+Local Chat connection errors are UI notices and excluded from the prompt,
+summary, recent quotes and current-state analysis. The transcript keeps them.
 
 ## Model-facing Position
 

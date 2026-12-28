@@ -431,7 +431,7 @@ for (const contract of [dateVisualContract, dateReadingContract]) {
 const wakeupRuntimeSource = readFileSync(new URL('../hooks/useCompanionWakeupRuntime.ts', import.meta.url), 'utf8');
 assert.match(
   wakeupRuntimeSource,
-  /getRecentMessagesByCharId\(char\.id, 80\)\)\s*\.filter\(message => messageMatchesRelationshipScope\(message, relationshipScope\)\)/u,
+  /getRecentMessagesByCharId\(char\.id, 80,\s*message => isRelationshipContextMessage\(message, relationshipScope, char\)\)/u,
 );
 assert.match(wakeupRuntimeSource, /filterCurrentStateMessages\(recent\)/u);
 assert.match(wakeupRuntimeSource, /latestSentWakeupAt\(rule\.charId, relationshipScope\)/u);

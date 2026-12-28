@@ -4,6 +4,8 @@ import { INSTALLED_APPS } from '../constants';
 import AppIcon from '../components/os/AppIcon';
 import { DB } from '../utils/db';
 import { CharacterProfile, Anniversary, AppID } from '../types';
+import { strictRelationshipScopeForProfile } from '../utils/messageContext';
+import { isRelationshipContextMessage } from '../utils/chatHistory';
 import { formatBondTimeLabelFromMessages } from '../utils/bondTime';
 import { getMessagePreview } from '../utils/messagePreview';
 import CharacterWidget from '../components/launcher/CharacterWidget';
@@ -252,6 +254,7 @@ const Launcher: React.FC = () => {
   }, [totalPages]);
 
   useEffect(() => {
+      let cancelled = false;
       const loadData = async () => {
           // SAFEGUARD: If characters array is empty, reset widget char
           if (launcherCharacters.length === 0) {
@@ -263,6 +266,8 @@ const Launcher: React.FC = () => {
 
           const targetChar = launcherCharacters.find(c => c.id === activeCharacterId) || launcherCharacters[0];
           setWidgetChar(targetChar);
+          setLastMessage('');
+          const scope = strictRelationshipScopeForProfile(targetChar.id, userProfile);
 
           try {
               const [msgs, annis] = await Promise.all([
@@ -270,13 +275,14 @@ const Launcher: React.FC = () => {
                   DB.getAllAnniversaries()
               ]);
               
+              if (cancelled) return;
               const fallbackStatus = targetChar.isBuiltIn
                   ? formatBondTimeLabelFromMessages(msgs)
                   : (targetChar.description || "System Ready.");
 
               if (msgs.length > 0) {
                   const visibleMsgs = msgs
-                      .filter(m => m.role !== 'system')
+                      .filter(m => m.role !== 'system' && scope && isRelationshipContextMessage(m, scope, targetChar))
                       .sort((a, b) => a.timestamp - b.timestamp);
                   if (visibleMsgs.length > 0) {
                       const last = visibleMsgs[visibleMsgs.length - 1];
@@ -296,7 +302,8 @@ const Launcher: React.FC = () => {
       if (isDataLoaded) {
           loadData();
       }
-  }, [activeCharacterId, lastMsgTimestamp, isDataLoaded, launcherCharacters]); // Trigger on scoped characters change
+      return () => { cancelled = true; };
+  }, [activeCharacterId, lastMsgTimestamp, isDataLoaded, launcherCharacters, userProfile]); // Trigger on scoped characters change
 
   useEffect(() => {
       let cancelled = false;

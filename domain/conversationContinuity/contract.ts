@@ -229,6 +229,7 @@ export const planConversationContinuity = (input: {
   messageLimit: number;
   recentTurnCount?: number;
   softInputTokenBudget?: number;
+  prefix?: { count: number; tokens: number };
 }): ConversationContinuityPlan => {
   const recentTurnCount = Math.max(1, Math.floor(
     input.recentTurnCount ?? CHAT_CONTINUITY_RECENT_TURNS,
@@ -238,12 +239,12 @@ export const planConversationContinuity = (input: {
   const compactableTurns = turns.slice(0, compactableTurnCount);
   const recentTurns = turns.slice(compactableTurnCount);
   const estimatedInputTokens = estimateConversationTokens(input.promptText)
-    + estimateConversationMessagesTokens(input.messages);
-  const messageLimitReached = input.messages.length > Math.max(1, Math.floor(input.messageLimit));
+    + (input.prefix?.tokens ?? 0) + estimateConversationMessagesTokens(input.messages);
+  const messageLimitReached = (input.prefix?.count ?? 0) + input.messages.length > Math.max(1, Math.floor(input.messageLimit));
   const tokenBudgetReached = estimatedInputTokens > (
     input.softInputTokenBudget ?? CHAT_CONTINUITY_SOFT_INPUT_TOKENS
   );
-  const trigger = compactableTurns.length === 0
+  const trigger = !input.prefix && compactableTurns.length === 0
     ? 'none'
     : messageLimitReached
       ? 'message_limit'
@@ -262,8 +263,7 @@ export const planConversationContinuity = (input: {
   };
 };
 
-const fnv1a = (value: string): string => {
-  let hash = 0x811c9dc5;
+const fnv1a = (value: string, hash = 0x811c9dc5): string => {
   for (let index = 0; index < value.length; index += 1) {
     hash ^= value.charCodeAt(index);
     hash = Math.imul(hash, 0x01000193);
@@ -271,8 +271,8 @@ const fnv1a = (value: string): string => {
   return (hash >>> 0).toString(16).padStart(8, '0');
 };
 
-export const fingerprintConversationMessages = (messages: readonly Message[]): string => fnv1a(
-  messages.map(message => JSON.stringify({
+export const fingerprintConversationMessages = (messages: readonly Message[], prefix?: string): string => fnv1a(
+  (prefix && messages.length ? '\n' : '') + messages.map(message => JSON.stringify({
     id: message.id,
     timestamp: message.timestamp,
     role: message.role,
@@ -282,6 +282,7 @@ export const fingerprintConversationMessages = (messages: readonly Message[]): s
     revision: message.metadata?.dailyArchiveRevision || 0,
     relationshipScope: message.metadata?.relationshipScope || null,
   })).join('\n'),
+  prefix ? Number.parseInt(prefix, 16) : undefined,
 );
 
 export const createConversationContinuityId = (
@@ -309,24 +310,33 @@ export const isConversationContinuityCapsuleValid = (input: {
   return capsule.sourceFingerprint === fingerprintConversationMessages(input.summarizedMessages);
 };
 
+// Reserve the actual first note and the longest possible generated note
+// thereafter. Preflight all turns before paying for the first summary call.
 export const splitConversationTurnsForSummary = (
   turns: readonly ConversationTurn[],
-  batchTokenBudget = CHAT_CONTINUITY_SUMMARY_BATCH_TOKENS,
-): ConversationTurn[][] => {
+  previousSummary: string,
+  userName: string,
+  characterName: string,
+): ConversationTurn[][] | null => {
+  const overhead = (note: string) => estimateConversationTokens(
+    buildConversationContinuitySummaryPrompt({ previousSummary: note, turns: [], userName, characterName }),
+  );
   const batches: ConversationTurn[][] = [];
   let current: ConversationTurn[] = [];
-  let currentTokens = 0;
-
+  let remaining = CHAT_CONTINUITY_SUMMARY_BATCH_TOKENS - overhead(previousSummary);
+  const nextBudget = CHAT_CONTINUITY_SUMMARY_BATCH_TOKENS - overhead('字'.repeat(CHAT_CONTINUITY_MAX_SUMMARY_CHARS));
   for (const turn of turns) {
-    if (current.length > 0 && currentTokens + turn.estimatedTokens > batchTokenBudget) {
+    const cost = estimateConversationTokens('\n' + formatConversationTurnsForSummary([turn], userName, characterName));
+    if (cost > remaining && current.length) {
       batches.push(current);
       current = [];
-      currentTokens = 0;
+      remaining = nextBudget;
     }
+    if (cost > remaining) return null;
     current.push(turn);
-    currentTokens += turn.estimatedTokens;
+    remaining -= cost;
   }
-  if (current.length > 0) batches.push(current);
+  if (current.length) batches.push(current);
   return batches;
 };
 

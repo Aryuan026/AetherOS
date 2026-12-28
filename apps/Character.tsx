@@ -31,6 +31,7 @@ import {
     unlinkCharacterFromActivePersonaMask,
 } from '../utils/personaRouteScope';
 import { strictRelationshipScopeForProfile } from '../utils/messageContext';
+import { chatHistoryStart, isChatContextMessage } from '../utils/chatHistory';
 import type { MemoryProjectionPatch, MemoryProjectionView } from '../domain/memoryProjection';
 import {
     listMemoryProjectionViews,
@@ -898,17 +899,21 @@ const Character: React.FC = () => {
   
   const handleBatchSummarize = async () => {
         if (!apiConfig.apiKey || !formData) return;
-        
-        const targetId = formData.id; // LOCK ID
+        if (!promotedMemoryScope) {
+            addToast('请先在当前面具中关联该角色', 'info');
+            return;
+        }
+        const targetId = formData.id;
+        const start = chatHistoryStart(formData, promotedMemoryScope);
         setIsBatchProcessing(true);
         setBatchProgress('Initializing...');
-        
+
         try {
             const msgs = await DB.getMessagesByCharId(targetId);
-            const validMsgs = msgs.filter(m => !formData.hideBeforeMessageId || m.id >= formData.hideBeforeMessageId);
             const msgsByDate: Record<string, any[]> = {};
-            
+
             msgs.forEach(m => {
+                if (!isChatContextMessage(m, promotedMemoryScope, start)) return;
                 const d = new Date(m.timestamp);
                 const year = d.getFullYear();
                 const month = String(d.getMonth() + 1).padStart(2, '0');
@@ -1057,7 +1062,11 @@ const Character: React.FC = () => {
           // 记忆部分已包含在 buildCoreContext 中（精炼月度总结 + 点亮月份的详细记忆），
           // 与聊天时角色能看到的记忆完全一致，不再额外抓取。
           // 重置模式下大幅减少近期聊天的数量，避免近因偏差
-          const recentMsgs = await DB.getRecentMessagesByCharId(targetId, type === 'initial' ? 15 : 50);
+          const recentMsgs = promotedMemoryScope ? await DB.getRecentMessagesByCharId(
+              targetId, type === 'initial' ? 15 : 50,
+              message => isChatContextMessage(message, promotedMemoryScope),
+              { fromId: chatHistoryStart(formData, promotedMemoryScope) },
+          ) : [];
           const msgText = recentMsgs.map(m => {
               let content = m.content;
               if (m.type === 'image') content = '[图片]';

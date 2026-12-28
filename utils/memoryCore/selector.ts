@@ -2,6 +2,7 @@ import type { Anniversary, MemoryFragment, Message } from '../../types';
 import type { PromotedMemoryRecord } from '../../domain/memoryInterpretation';
 import { sameEvidenceScope } from '../../domain/interactionEvidence';
 import { DB } from '../db';
+import { isRelationshipContextMessage } from '../chatHistory';
 import { filterCurrentStateMessages, strictRelationshipScopeForProfile } from '../messageContext';
 import { classifyWorldlineDelivery, extractMemorySearchTerms } from './deliveryProfile';
 import { formatHotStatePrompt, resolveWorldlineHotState } from './hotState';
@@ -350,8 +351,9 @@ export const selectWorldlineMemoryContext = async (
   let messages = input.currentMessages || [];
 
   try {
-    if (messages.length === 0) {
-      messages = await DB.getRecentMessagesByCharId(input.char.id, 80);
+    if (input.currentMessages === undefined && input.relationshipScope) {
+      messages = await DB.getRecentMessagesByCharId(input.char.id, 80,
+        message => isRelationshipContextMessage(message, input.relationshipScope, input.char));
     }
   } catch (error) {
     warnings.push(`recent_messages_unavailable:${error instanceof Error ? error.message : 'unknown'}`);

@@ -1,7 +1,7 @@
 
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
 import { APIConfig, AppID, OSTheme, VirtualTime, CharacterProfile, ChatTheme, Toast, FullBackupData, UserProfile, ApiPreset, GroupProfile, SystemLog, Worldbook, WorldbookGroupAssignment, NovelBook, SongSheet, Message, RealtimeConfig, AppearancePreset, MessageRelationshipScope, AiRuntimeRoutingV1, WorldGrowthCandidate, WorldGrowthCandidatePlayerReview } from '../types';
-import { DB } from '../utils/db';
+import { CHAT_PREFIX_REVISION, DB } from '../utils/db';
 import { normalizeCharacterImpression } from '../utils/impression';
 import { loadAutoMemorySettings, loadMemoryDMSettings, runAutoMemoryPass, runMemoryDMPass } from '../utils/memoryCore';
 import { mergeAvatarFramePresets } from '../utils/avatarFrames';
@@ -40,6 +40,7 @@ import {
     verifyDailyArchiveBackupFiles,
 } from '../utils/dailyArchive/storage';
 import type { ConversationClipping, DailyArchiveDocument, DailyArchiveMessageRevision } from '../domain/dailyArchive/types';
+import { BACKUP_SOURCE_ASSET_ID, MOMENTS_PROFILE_ASSET_ID, PENDING_CHARACTER_MEDIA, backupSource, isTextBackup, stripBase64, textThemeSettings } from '../utils/systemBackup/textMedia';
 import type { PreparedHistoryArchiveSystemRestore } from '../utils/systemBackup/historyArchiveSnapshot';
 import { apiConfigForActivatedPreset } from '../utils/apiPresets';
 import {
@@ -107,7 +108,6 @@ type ShellStatusBarVariant = 'launcher' | 'app' | 'dark';
 
 const MOMENTS_USER_ID_KEY = 'moments_user_id';
 const MOMENTS_USER_COVER_ASSET_ID = 'moments_user_cover';
-const MOMENTS_PROFILE_ASSET_ID = 'moments_profile';
 const MOMENTS_CHAR_HANDLES_KEY = 'moments_char_handles';
 
 let jszipCtorPromise: Promise<JSZipCtorLike> | null = null;
@@ -3013,27 +3013,6 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           const assetsFolder = zip.folder("assets");
           let assetCount = 0;
 
-          // Strip Base64 Images (Recursive) - Used for Text Only Mode
-          const stripBase64 = (obj: any): any => {
-              if (typeof obj === 'string') {
-                  if (obj.startsWith('data:image')) return '';
-                  return obj;
-              }
-              if (Array.isArray(obj)) {
-                  return obj.map(item => stripBase64(item));
-              }
-              if (obj !== null && typeof obj === 'object') {
-                  const newObj: any = {};
-                  for (const key in obj) {
-                      if (Object.prototype.hasOwnProperty.call(obj, key)) {
-                          newObj[key] = stripBase64(obj[key]);
-                      }
-                  }
-                  return newObj;
-              }
-              return obj;
-          };
-
           // Extract Images to ZIP (Recursive) - Used for Media/Theme Mode
           const processObject = (obj: any): any => {
               if (obj === null || typeof obj !== 'object') return obj;
@@ -3069,6 +3048,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           };
 
           const isRedundantManagedAssetId = (id: string) => (
+              id === CHAT_PREFIX_REVISION ||
+              id === PENDING_CHARACTER_MEDIA ||
               id === 'wallpaper' ||
               id === 'launcherWidgetImage' ||
               id === 'custom_font_data' ||
@@ -3102,6 +3083,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           const backupData: Partial<FullBackupData> = {
               timestamp: Date.now(),
               version: 5,
+              backupMode: mode,
+              backupSourceId: await DB.updateAsset(BACKUP_SOURCE_ASSET_ID, backupSource),
               apiConfig: (mode === 'text_only' || mode === 'full') ? apiConfig : undefined,
               apiPresets: (mode === 'text_only' || mode === 'full') ? apiPresets : undefined,
               activeApiPresetId: (mode === 'text_only' || mode === 'full') ? activeApiPresetId : undefined,
@@ -3382,6 +3365,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               data = await restoreAssets(data);
           }
 
+          const textOnly = isTextBackup(data);
           await DB.importFullData(data);
           if (dailyArchiveDocumentsToRestore) {
               await replaceDailyArchiveDocuments({
@@ -3400,7 +3384,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
           
           if (data.theme) {
-              await updateTheme(data.theme);
+              await updateTheme(textOnly ? textThemeSettings(data.theme) : data.theme);
           }
           if (data.apiConfig) updateApiConfig(data.apiConfig);
           if (data.availableModels) saveModels(data.availableModels);
@@ -3412,7 +3396,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           if (data.aiRuntimeRouting) updateAiRuntimeRouting(data.aiRuntimeRouting);
           if (data.realtimeConfig) updateRealtimeConfig(data.realtimeConfig); // 恢复实时感知配置
 
-          if (data.customIcons !== undefined || data.appearancePresets !== undefined) {
+          if (!textOnly && (data.customIcons !== undefined || data.appearancePresets !== undefined)) {
               const existingAssets = await DB.getAllAssets();
               if (Array.isArray(existingAssets)) {
                   for (const asset of existingAssets) {
@@ -3445,12 +3429,12 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               if (data.momentsData.userId) localStorage.setItem(MOMENTS_USER_ID_KEY, data.momentsData.userId);
               
               // Restore heavy assets to DB
-              if (data.momentsData.userProfile) await DB.saveAsset(MOMENTS_PROFILE_ASSET_ID, JSON.stringify(data.momentsData.userProfile));
+              if (!textOnly && data.momentsData.userProfile) await DB.saveAsset(MOMENTS_PROFILE_ASSET_ID, JSON.stringify(data.momentsData.userProfile));
               if (data.momentsData.userBg) await DB.saveAsset(MOMENTS_USER_COVER_ASSET_ID, data.momentsData.userBg);
           }
           
           // Restore Room Custom Assets to DB (migrate old format on import)
-          if (data.roomCustomAssets) {
+          if (!textOnly && data.roomCustomAssets) {
               const migratedAssets = data.roomCustomAssets.map((a: any) => ({
                   ...a,
                   id: a.id || `asset_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -3468,7 +3452,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           const novelList = await DB.getAllNovels();
           const songList = await DB.getAllSongs();
           
-          if (data.assets || data.customIcons !== undefined || data.appearancePresets !== undefined) {
+          if (!textOnly && (data.assets || data.customIcons !== undefined || data.appearancePresets !== undefined)) {
               const assets = await DB.getAllAssets();
               const loadedIcons: Record<string, string> = {};
               const loadedPresets: AppearancePreset[] = [];

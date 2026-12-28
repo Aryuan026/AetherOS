@@ -5,7 +5,8 @@ import { DB } from './db';
 import { formatLifeSimResetCardForContext } from './lifeSimChatCard';
 import { buildRealitySyncContext } from './realitySync';
 import { loadCompanionWakeupSettings, resolveCompanionWakeupMode } from './companionWakeups';
-import { filterCurrentStateMessages, isHistoricalContextMessage, originalChatProviderText } from './messageContext';
+import { chatHistoryStart, projectChatReply } from './chatHistory';
+import { isChatFailureNotice, strictRelationshipScopeForProfile, filterCurrentStateMessages, isHistoricalContextMessage, originalChatProviderText } from './messageContext';
 import { buildChatReplyModePrompt, DEFAULT_CHAT_REPLY_MODE } from './chatReplyMode';
 import {
     CHAT_EARLIER_QUOTE_MAX_CHARS,
@@ -366,8 +367,9 @@ ${wakeupSettings.aiCareWindowsEnabled ? `   - **生活照看写入工具（后�
         emojis: Emoji[]
     ) => {
         // Filter Logic
-        const effectiveHistory = messages.filter(m => !char.hideBeforeMessageId || m.id >= char.hideBeforeMessageId);
-        const historySlice = effectiveHistory.slice(-limit);
+        const start = chatHistoryStart(char, strictRelationshipScopeForProfile(char.id, userProfile));
+        const effectiveHistory = messages.filter(m => !isChatFailureNotice(m) && (!start || m.id >= start));
+        const historySlice = effectiveHistory.slice(-limit).map(m => projectChatReply(m, start));
         
         let timeGapHint = "";
         if (historySlice.length >= 2) {

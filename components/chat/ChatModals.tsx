@@ -1,7 +1,8 @@
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Modal from '../os/Modal';
-import { ChatReplyMode, CharacterProfile, Message, EmojiCategory } from '../../types';
+import { ChatReplyMode, CharacterProfile, Message, EmojiCategory, MessageRelationshipScope } from '../../types';
+import { chatHistoryStart, chatScopeKey, countChatHistory, readChatWindow } from '../../utils/chatHistory';
 
 const PUBLIC_EMOJI_PACK_ORDER = new Map<string, number>([
     ['theme-starry-baby', 0],
@@ -10,6 +11,85 @@ const PUBLIC_EMOJI_PACK_ORDER = new Map<string, number>([
     ['theme-haoqi-crow', 3],
     ['theme-sun-fruit', 4],
 ]);
+
+const HISTORY_PAGE_SIZE = 50;
+
+function HistoryManager({ scope, character, onSelect }: {
+    scope: MessageRelationshipScope;
+    character: CharacterProfile;
+    onSelect: (message: Message) => void;
+}) {
+    const [cursors, setCursors] = useState<number[]>([]);
+    const [page, setPage] = useState<Awaited<ReturnType<typeof readChatWindow>>>();
+    const [total, setTotal] = useState<number>();
+    const [needsCount, setNeedsCount] = useState(false);
+    const [failed, setFailed] = useState(false);
+    const beforeId = cursors[cursors.length - 1];
+    const offset = cursors.length * HISTORY_PAGE_SIZE;
+    const start = chatHistoryStart(character, scope);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        const signal = controller.signal;
+        readChatWindow(scope, HISTORY_PAGE_SIZE, { beforeId, hideSystemLogs: character.hideSystemLogs, signal })
+            .then(result => {
+                if (signal.aborted) return;
+                setPage(result);
+                if (beforeId === undefined) {
+                    setNeedsCount(result.hasMore);
+                    if (!result.hasMore) setTotal(result.messages.length);
+                }
+            })
+            .catch(() => { if (!signal.aborted) setFailed(true); });
+        return () => controller.abort();
+    }, [scope, character.hideSystemLogs, beforeId]);
+
+    useEffect(() => {
+        if (!needsCount) return;
+        const controller = new AbortController();
+        countChatHistory(scope, character.hideSystemLogs, controller.signal)
+            .then(count => { if (!controller.signal.aborted) setTotal(count); })
+            .catch(() => { /* A failed total does not prevent paging. */ });
+        return () => controller.abort();
+    }, [scope, character.hideSystemLogs, needsCount]);
+
+    const changePage = (next: number[]) => {
+        setPage(undefined);
+        setFailed(false);
+        setCursors(next);
+    };
+
+    return (
+        <div className="space-y-2">
+            <p className="text-xs text-slate-500 text-center">点击消息，设为当前对话的新起点。更早的消息将被隐藏且不发送给 AI。</p>
+            <div className="flex items-center justify-between gap-1 text-xs">
+                <button className="px-2 py-2 text-primary disabled:text-slate-300" disabled={!cursors.length}
+                    onClick={() => changePage(cursors.slice(0, -1))}>上一页</button>
+                <span className="text-slate-500">
+                    {page?.messages.length ? `${offset + 1}–${offset + page.messages.length} 条` : ''}
+                    {total !== undefined && ` 共 ${total} 条`}
+                </span>
+                <button className="px-2 py-2 text-primary disabled:text-slate-300" disabled={!page?.hasMore}
+                    onClick={() => page?.hasMore && changePage([...cursors, page.messages[0].id])}>下一页</button>
+            </div>
+            <div key={beforeId ?? 'latest'} className="space-y-2 max-h-[50vh] overflow-y-auto no-scrollbar p-1">
+                {!page?.messages.length && <p className="text-center text-xs text-slate-500">
+                    {failed ? '读取失败，请重新打开' : page ? '暂无消息' : '正在读取…'}
+                </p>}
+                {page?.messages.slice().reverse().map(m => (
+                    <button key={m.id} onClick={() => onSelect(m)} className={`w-full text-left p-3 rounded-xl border text-xs flex gap-2 items-start ${start === m.id ? 'bg-primary/10 border-primary ring-1 ring-primary' : 'bg-white border-slate-100 hover:bg-slate-50'}`}>
+                        <span className="text-slate-400 font-mono whitespace-nowrap pt-0.5">[{new Date(m.timestamp).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}]</span>
+                        <span className="flex-1 min-w-0">
+                            <span className="block font-bold text-slate-600 mb-0.5">{m.role === 'user' ? '我' : m.role === 'system' ? '系统' : character.name}</span>
+                            <span className="block text-slate-500 truncate">{m.content}</span>
+                        </span>
+                        {start === m.id && <span className="text-primary font-bold text-[10px] bg-white px-2 rounded-full border border-primary/20">起点</span>}
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+}
 
 interface ChatModalsProps {
     modalType: string;
@@ -57,7 +137,7 @@ interface ChatModalsProps {
     selectedCategory: EmojiCategory | null;
     activeCharacter: CharacterProfile;
     messages: Message[];
-    allHistoryMessages?: Message[];
+    historyScope?: MessageRelationshipScope;
 
     // Handlers
     onTransfer: () => void;
@@ -71,7 +151,7 @@ interface ChatModalsProps {
     onEditPrompt: () => void;
     onSavePrompt: () => void;
     onDeletePrompt: (id: string) => void;
-    onSetHistoryStart: (id: number | undefined) => void;
+    onSetHistoryStart: (message?: Message) => void;
     onEnterSelectionMode: () => void;
     onReplyMessage: () => void;
     onEditMessageStart: () => void;
@@ -119,7 +199,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
     archivePrompts, selectedPromptId, setSelectedPromptId,
     editingPrompt, setEditingPrompt, isSummarizing,
     selectedMessage, selectedEmoji, selectedCategory, activeCharacter, messages,
-    allHistoryMessages = [],
+    historyScope,
     onTransfer, onImportEmoji, onSaveSettings,
     onBgUpload, onRemoveBg, onClearHistory,
     onArchive, onCreatePrompt, onEditPrompt, onSavePrompt, onDeletePrompt,
@@ -131,8 +211,6 @@ const ChatModals: React.FC<ChatModalsProps> = ({
 }) => {
     const bgInputRef = useRef<HTMLInputElement>(null);
     const [visibilitySelection, setVisibilitySelection] = useState<Set<string>>(new Set());
-    const [historyPage, setHistoryPage] = useState(0);
-    const HISTORY_PAGE_SIZE = 50;
     const publicEmojiCategories = emojiCategories
         .filter(category => category.source === 'public')
         .sort((a, b) => {
@@ -413,7 +491,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                          <button onClick={() => setModalType('history-manager')} className="w-full py-3 bg-slate-50 text-slate-600 font-bold rounded-2xl border border-slate-200 active:scale-95 transition-transform flex items-center justify-center gap-2">
                              管理上下文 / 隐藏历史
                          </button>
-                         <p className="text-[10px] text-slate-400 mt-2 text-center">可选择从某条消息开始显示，隐藏之前的记录（不被 AI 读取）。</p>
+                         <p className="text-[10px] text-slate-400 mt-2 text-center">只影响当前面具和进度下的这段对话。更早的记录不会发给 AI。</p>
                      </div>
                      
                      <div className="pt-2 border-t border-slate-100">
@@ -425,7 +503,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                              <span className="text-sm text-slate-600">清空时保留最后10条记录 (维持语境)</span>
                          </div>
                          <button onClick={onClearHistory} className="w-full py-3 bg-red-50 text-red-500 font-bold rounded-2xl border border-red-100 active:scale-95 transition-transform flex items-center justify-center gap-2">
-                             执行清空
+                             清空当前对话（含已隐藏记录）
                          </button>
                      </div>
                 </div>
@@ -477,43 +555,18 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                 </div>
             </Modal>
 
-            {/* History Manager Modal */}
+            {/* The page is mounted only while open. Changing relation discards all cursors. */}
             <Modal
-                isOpen={modalType === 'history-manager'} title="历史记录断点" onClose={() => { setModalType('none'); setHistoryPage(0); }}
-                footer={<><button onClick={() => onSetHistoryStart(undefined)} className="flex-1 py-3 bg-slate-100 text-slate-600 font-bold rounded-2xl">恢复全部</button><button onClick={() => { setModalType('none'); setHistoryPage(0); }} className="flex-1 py-3 bg-primary text-white font-bold rounded-2xl">完成</button></>}
+                isOpen={modalType === 'history-manager'} title="历史记录断点" onClose={() => setModalType('none')}
+                footer={<>
+                    <button disabled={!historyScope} onClick={() => onSetHistoryStart()} className="flex-1 py-3 bg-slate-100 text-slate-600 font-bold rounded-2xl disabled:opacity-50">恢复全部</button>
+                    <button onClick={() => setModalType('none')} className="flex-1 py-3 bg-primary text-white font-bold rounded-2xl">完成</button>
+                </>}
             >
-                <div className="space-y-2 max-h-[50vh] overflow-y-auto no-scrollbar p-1">
-                    <p className="text-xs text-slate-400 text-center mb-2">点击某条消息，将其设为"新的起点"。此条之前的消息将被隐藏且不发送给 AI。</p>
-                    {(() => {
-                        const reversed = allHistoryMessages.slice().reverse();
-                        const totalPages = Math.max(1, Math.ceil(reversed.length / HISTORY_PAGE_SIZE));
-                        const pageMessages = reversed.slice(historyPage * HISTORY_PAGE_SIZE, (historyPage + 1) * HISTORY_PAGE_SIZE);
-                        return (<>
-                            {reversed.length > HISTORY_PAGE_SIZE && (
-                                <div className="flex items-center justify-between px-1 py-1">
-                                    <button onClick={() => setHistoryPage(p => Math.max(0, p - 1))} disabled={historyPage === 0} className={`px-3 py-1 text-xs rounded-lg ${historyPage === 0 ? 'text-slate-300' : 'text-primary hover:bg-primary/10'}`}>上一页</button>
-                                    <span className="text-xs text-slate-400">{historyPage + 1} / {totalPages}（共 {reversed.length} 条）</span>
-                                    <button onClick={() => setHistoryPage(p => Math.min(totalPages - 1, p + 1))} disabled={historyPage >= totalPages - 1} className={`px-3 py-1 text-xs rounded-lg ${historyPage >= totalPages - 1 ? 'text-slate-300' : 'text-primary hover:bg-primary/10'}`}>下一页</button>
-                                </div>
-                            )}
-                            {pageMessages.map(m => (
-                                <div key={m.id} onClick={() => onSetHistoryStart(m.id)} className={`p-3 rounded-xl border cursor-pointer text-xs flex gap-2 items-start ${activeCharacter.hideBeforeMessageId === m.id ? 'bg-primary/10 border-primary ring-1 ring-primary' : 'bg-white border-slate-100 hover:bg-slate-50'}`}>
-                                    <span className="text-slate-400 font-mono whitespace-nowrap pt-0.5">[{new Date(m.timestamp).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}]</span>
-                                    <div className="flex-1 min-w-0">
-                                        <div className="font-bold text-slate-600 mb-0.5">{m.role === 'user' ? '我' : activeCharacter.name}</div>
-                                        <div className="text-slate-500 truncate">{m.content}</div>
-                                    </div>
-                                    {activeCharacter.hideBeforeMessageId === m.id && <span className="text-primary font-bold text-[10px] bg-white px-2 rounded-full border border-primary/20">起点</span>}
-                                </div>
-                            ))}
-                            {reversed.length > HISTORY_PAGE_SIZE && (
-                                <div className="flex items-center justify-center px-1 pt-2">
-                                    <span className="text-xs text-slate-400">{historyPage + 1} / {totalPages}</span>
-                                </div>
-                            )}
-                        </>);
-                    })()}
-                </div>
+                {modalType === 'history-manager' && (historyScope ? (
+                    <HistoryManager key={chatScopeKey(historyScope)} scope={historyScope}
+                        character={activeCharacter} onSelect={onSetHistoryStart} />
+                ) : <p className="text-sm text-slate-500">当前面具未关联此对话</p>)}
             </Modal>
             
             <Modal isOpen={modalType === 'message-options'} title="消息操作" onClose={() => setModalType('none')}>

@@ -1,4 +1,5 @@
 
+import { readRecentRelationshipMessages } from '../../utils/chatHistory';
 import React, { useState, useEffect, useRef } from 'react';
 import { BankShopState, CharacterProfile, UserProfile, APIConfig, ShopStaff } from '../../types';
 import { SHOP_RECIPES } from './BankGameConstants';
@@ -104,7 +105,7 @@ const BankShopScene: React.FC<Props> = ({
             const context = ContextBuilder.buildLegacyCoreContextWithMountedWorldbooks(char, userProfile, true);
 
             // Load recent chat history for richer context
-            const recentMsgs = await DB.getRecentMessagesByCharId(char.id, 40);
+            const recentMsgs = await readRecentRelationshipMessages(char, userProfile, 40);
             const chatSnippet = recentMsgs
                 .filter(m => m.type === 'text')
                 .slice(-20)

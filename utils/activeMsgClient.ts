@@ -15,7 +15,8 @@ import { ActiveMsgStore } from './activeMsgStore';
 import { KeepAlive } from './keepAlive';
 import { getVisibleEmojiScopeForCharacter } from './emojiVisibility';
 import { selectWorldlineMemoryContext } from './memoryCore';
-import { relationshipScopeForProfile } from './messageContext';
+import { chatHistoryStart, isChatContextMessage } from './chatHistory';
+import { strictRelationshipScopeForProfile } from './messageContext';
 
 const ACTIVE_MSG_VAPID_PUBLIC_KEY = import.meta.env.VITE_AMSG_VAPID_PUBLIC_KEY || '';
 const ACTIVE_MSG_API_BASE_OVERRIDE = (import.meta.env.VITE_AMSG_API_BASE_URL || '').trim();
@@ -185,8 +186,11 @@ const formatHistoryLine = (role: string, content: any, char: CharacterProfile, u
   return `【${speaker}】\n${text.trim()}`;
 };
 
-const buildTimeGapHint = async (charId: string) => {
-  const recentMessages = await DB.getRecentMessagesByCharId(charId, 200);
+const buildTimeGapHint = async (char: CharacterProfile, userProfile: UserProfile) => {
+  const scope = strictRelationshipScopeForProfile(char.id, userProfile);
+  const fromId = chatHistoryStart(char, scope);
+  const recentMessages = scope ? await DB.getRecentMessagesByCharId(char.id, 200,
+    message => isChatContextMessage(message, scope, fromId), { fromId }) : [];
   const lastRealUserMessage = [...recentMessages].reverse().find((message) => (
     message.role === 'user' && !message.metadata?.proactiveHint
   ));
@@ -250,23 +254,24 @@ const buildCompletePrompt = async (
   groups: GroupProfile[],
   realtimeConfig: RealtimeConfig,
 ) => {
-  const { recentMessages, timeSinceUser } = await buildTimeGapHint(char.id);
+  const { recentMessages, timeSinceUser } = await buildTimeGapHint(char, userProfile);
   const currentTime = nowIsoLocal().replace('T', ' ');
   const legacyHint = buildLegacyStyleProactiveHint(userProfile.name || '对方', currentTime, timeSinceUser);
   await DB.initializeEmojiData();
   const emojis = await DB.getEmojis();
   const categories = await DB.getEmojiCategories();
   const emojiScope = getVisibleEmojiScopeForCharacter(emojis, categories, char.id);
-  const worldlineMemory = await selectWorldlineMemoryContext({
+  const relationshipScope = strictRelationshipScopeForProfile(char.id, userProfile);
+  const worldlineMemory = relationshipScope ? await selectWorldlineMemoryContext({
     char,
     user: userProfile,
     mode: 'proactive_letter',
     surface: 'proactive_letter',
-    relationshipScope: relationshipScopeForProfile(char.id, userProfile)!,
+    relationshipScope,
     currentMessages: recentMessages,
     query: config.promptHint || timeSinceUser,
     budgetChars: 1000,
-  });
+  }) : { markdown: '' };
   const systemPrompt = await ChatPrompts.buildSystemPrompt(
     char,
     userProfile,

@@ -84,3 +84,33 @@ If you plan to publish this fork broadly or use it beyond a small personal test
 group, replace all built-in character content with original or properly
 authorized characters. Keep the upstream notice and license boundary when
 redistributing modified builds.
+
+## Chat narration display hints
+
+The optional narration renderer adapts the syntactic cues and offline character
+role calibration used in AsherieSystem Mobile (#1077 and #1081). The packed
+lookup in `utils/chatNarrationPos.ts` is derived from public
+[jieba 0.42.1](https://pypi.org/project/jieba/0.42.1/) part-of-speech data.
+Regenerate it offline with `python3 scripts/build_chat_narration_pos.py path/to/jieba/posseg/prob_emit.py`.
+No chat history is used to build this table.
+
+The MIT License (MIT)
+
+Copyright (c) 2013 Sun Junyi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

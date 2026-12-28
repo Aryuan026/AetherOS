@@ -26,6 +26,7 @@ import {
     sameMessageRelationshipScope,
     strictRelationshipScopeForProfile,
 } from '../utils/messageContext';
+import { isRelationshipContextMessage } from '../utils/chatHistory';
 import {
     buildCompanionInteractionQualityProjection,
     buildWakeupCompanionMaterialRequest,
@@ -215,8 +216,8 @@ const renderWakeupWithAI = async (
     if (!apiConfig.baseUrl) return '';
 
     const requestTime = Date.now();
-    const recent = (await DB.getRecentMessagesByCharId(char.id, 80))
-        .filter(message => messageMatchesRelationshipScope(message, relationshipScope));
+    const recent = await DB.getRecentMessagesByCharId(char.id, 80,
+        message => isRelationshipContextMessage(message, relationshipScope, char));
     const visibleMessages = filterCurrentStateMessages(recent)
         .filter(message => !message.metadata?.hidden)
         .slice(-8);

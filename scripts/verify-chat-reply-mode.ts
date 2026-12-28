@@ -14,7 +14,7 @@ import {
     saveChatRelationshipSettings,
 } from '../utils/chatReplySettings.ts';
 import { ChatPrompts } from '../utils/chatPrompts.ts';
-import { splitChatBubbles, splitChatNarration } from '../utils/chatNarration.ts';
+import { chatNarrationLines, splitChatBubbles, splitChatNarration } from '../utils/chatNarration.ts';
 import { chatAsideTone } from '../components/chat/asideContrast.ts';
 import { DB } from '../utils/db.ts';
 import {
@@ -96,6 +96,7 @@ const sourcedMessages = [
 assert.equal(mergeAssistantRepliesForPresentation(sourcedMessages, 'preserve').length, 2);
 
 const messageItemSource = readFileSync(new URL('../components/chat/MessageItem.tsx', import.meta.url), 'utf8');
+assert.match(messageItemSource, /prev\.msg\.replyTo === next\.msg\.replyTo/);
 assert.match(messageItemSource, /avatarMode === 'every_message' \|\| isFirstInGroup/);
 assert.doesNotMatch(messageItemSource, /avatarMode === 'every_message' \|\| isLastInGroup/);
 
@@ -185,6 +186,59 @@ for (const line of [
     '**我在（抬手）这里**', '（沉默的羔羊）影评', '（笑话集）上册',
 ]) assert.equal(splitChatNarration(line), undefined, line);
 
+// Interpret a cue in context, never just from the presence of brackets or a
+// possible verb. Reuse the same examples for inline and split-bubble rendering.
+for (const [source, expected] of [
+    ['（闭上双眼）猜猜看。', ['闭上双眼']],
+    ['（深吸一口气）好了。', ['深吸一口气']],
+    ['（摊手）好吧。', ['摊手']],
+    ['（轻轻咬住嘴唇）没关系。', ['轻轻咬住嘴唇']],
+    ['（拿起信封）这是你的。', ['拿起信封']],
+    ['（踮脚）够到了。', ['踮脚']],
+    ['（双臂交叉）等你。', ['双臂交叉']],
+    ['（给小猫系好围巾）走吧。', ['给小猫系好围巾']],
+    ['（轻声）**你听。**', ['轻声']],
+    ['（挑眉）是你呀。', ['挑眉']],
+    ['（点了点头）是明天上午九点。', ['点了点头']],
+    ['嗯（蹭袖口）不冷。', ['蹭袖口']],
+    ['（从树后钻出来）再猜猜。', ['从树后钻出来']],
+    ['（撅嘴）(๑˘³˘๑)💗', ['撅嘴']],
+    ['好！（停顿0.75秒）**（掩面）**我来。', ['停顿0.75秒', '**掩面**']],
+    ['“第一行\n（伸手）另一行。”我（抬眼）回应。', ['抬眼']],
+    ['（微微挑眉）我在。（晃了晃手里的票）', ['微微挑眉', '晃了晃手里的票']],
+    ['（抬手）这个词怎么读？', []],
+    ['（摊手）是他的招牌动作。', []],
+    ['示例：（摇头）可以表达不同意。', []],
+    ['（回头）意思是以后再说。', []],
+    ['（掩面）是动宾结构。', []],
+    ['（小声）**是形容词还是副词？**', []],
+    ['（双臂交叉）是这个姿势的名字。', []],
+    ['（带图）**是筛选条件。**', []],
+    ['（入口）为图例，箭头朝东。', []],
+    ['（我在）是这首诗的题目。', []],
+    ['（按住录音键，再抬手）开始发送。', []],
+    ['（掩面照）两张。', []],
+    ['（挑眉笔）一支。', []],
+    ['（伸手可及的目标）第一节。', []],
+    ['（停顿0.5秒后继续播放）说明。', []],
+    ['fn(嘟嘴)', []],
+    ['**请（点头）示意**', []],
+    ['[问候（挥手）](https://example.org)', []],
+    ['标题《第一行\n（点头）第二行》原文。', []],
+    ['练习题（顿一顿）在第二页。', []],
+    ['第一行\n**第二行。**（入口）为**图例**。', []],
+] as const) {
+    const blocks = splitChatBubbles(source, true);
+    const inline = chatNarrationLines(source).flatMap(line => line ?? []);
+    assert.deepEqual(blocks.filter(part => part.aside).map(part => part.text), expected, source);
+    assert.deepEqual(inline.filter(part => part.aside).map(part => part.text), expected, source);
+    if (!expected.length) assert.deepEqual(blocks, [{ text: source, aside: false }]);
+    assert.deepEqual(splitChatBubbles(source, false), [{ text: source, aside: false }]);
+}
+assert.deepEqual(splitChatNarration('**来呀**（**抿嘴**）*试试*'), [
+    { text: '**来呀**', aside: false }, { text: '**抿嘴**', aside: true }, { text: '*试试*', aside: false },
+]);
+
 assert.equal(chatAsideTone(18, 24, 50), 'pale');
 assert.equal(chatAsideTone(145, 142, 151), 'ink');
 assert.equal(chatAsideTone(232, 235, 240), 'slate');
@@ -193,6 +247,10 @@ const mixed = '第一句。\n换行。\n\n等我（抬手）一起去。';
 assert.deepEqual(splitChatBubbles('“第一行\n（抬手）原文。”\n\n到了（微笑）。', true), [
     { text: '“第一行\n（抬手）原文。”', aside: false }, { text: '到了', aside: false },
     { text: '微笑。', aside: true },
+]);
+assert.deepEqual(splitChatBubbles('“等等。\n\n（抬手）说到哪了？”\n\n（抿嘴）继续。', true), [
+    { text: '“等等。', aside: false }, { text: '（抬手）说到哪了？”', aside: false },
+    { text: '抿嘴', aside: true }, { text: '继续。', aside: false },
 ]);
 assert.deepEqual(splitChatBubbles(mixed, false), [
     { text: '第一句。\n换行。', aside: false }, { text: '等我（抬手）一起去。', aside: false },

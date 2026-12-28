@@ -46,6 +46,7 @@ import {
   sameMessageRelationshipScope,
   strictRelationshipScopeForProfile,
 } from '../utils/messageContext';
+import { isRelationshipContextMessage } from '../utils/chatHistory';
 import type { WorldbookProjectionConsumerRef } from '../domain/worldbook';
 import {
   prepareWorldbookRuntimeProjection,
@@ -763,10 +764,9 @@ const CallApp: React.FC = () => {
     const relationshipScope = callRelationshipScopeRef.current;
     if (!relationshipScope) return [{ role: 'user', content: input }];
     const limit = selectedChar.contextLimit || 500;
-    const allMsgs = await DB.getRecentMessagesByCharId(selectedChar.id, limit);
-    const filtered = allMsgs
-      .filter(message => messageMatchesRelationshipScope(message, relationshipScope))
-      .filter(m => !(skipDbId && m.id === skipDbId) && m.metadata?.source !== 'call-end-popup');
+    const filtered = await DB.getRecentMessagesByCharId(selectedChar.id, limit,
+      m => isRelationshipContextMessage(m, relationshipScope, selectedChar)
+        && m.id !== skipDbId && m.metadata?.source !== 'call-end-popup');
     const history = filtered.map(m => {
       const rawContent = m.type === 'image'
         ? '[用户发送了一张图片]'
@@ -826,7 +826,8 @@ const CallApp: React.FC = () => {
         console.warn('[call] Worldbook projection unavailable', error);
       }
       try {
-        const recentForMemory = await DB.getRecentMessagesByCharId(selectedChar.id, selectedChar.contextLimit || 500);
+        const recentForMemory = await DB.getRecentMessagesByCharId(selectedChar.id, selectedChar.contextLimit || 500,
+          m => isRelationshipContextMessage(m, relationshipScope, selectedChar));
         const worldlineMemory = await selectWorldlineMemoryContext({
           char: selectedChar,
           user: userProfile,

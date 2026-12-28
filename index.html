@@ -51,6 +51,9 @@
         width: 100vw;
         font-family: var(--app-font);
       }
+      body.ios-keyboard-open {
+        transform: translateY(var(--visible-page-top, 0px));
+      }
       body.ios-standalone {
         min-height: var(--app-height);
         height: var(--app-height);

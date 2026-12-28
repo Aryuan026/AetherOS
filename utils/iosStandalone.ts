@@ -1,5 +1,5 @@
 let hasInstalledIOSStandaloneWorkaround = false;
-let stableStandaloneHeight = 0;
+
 
 export const STANDALONE_DISPLAY_MODE_QUERIES = [
     '(display-mode: standalone)',
@@ -49,36 +49,29 @@ const isTextEntryElement = (target: EventTarget | null): target is HTMLElement =
     return ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
 };
 
+export const iosKeyboardVisible = (ios: boolean, editing: boolean, inner: number, visual: number, scale = 1) =>
+    ios && editing && visual > 0 && inner - visual > 120 && Math.abs(scale - 1) < 0.02;
+
 const setViewportVars = () => {
-    if (typeof document === 'undefined') return;
-    const shouldStabilizeHeight = isIOSStandaloneWebApp();
-    const innerHeight = Math.round(window.innerHeight);
-    const viewportHeight = Math.round(window.visualViewport?.height || innerHeight);
-    const viewportOffsetTop = Math.round(window.visualViewport?.offsetTop || 0);
-    const bottomSafeInset = shouldStabilizeHeight ? readSafeAreaInset('bottom') : 0;
-    const obscuredHeight = Math.max(0, innerHeight - viewportHeight - viewportOffsetTop);
-    const keyboardInset = obscuredHeight > 120 ? obscuredHeight : 0;
-    const nextViewportHeight = Math.max(innerHeight, viewportHeight + viewportOffsetTop);
-
-    if (shouldStabilizeHeight) {
-        if (!keyboardInset || !stableStandaloneHeight) {
-            stableStandaloneHeight = nextViewportHeight;
-        }
-    } else {
-        stableStandaloneHeight = 0;
-    }
-
-    const appHeight = shouldStabilizeHeight
-        ? (stableStandaloneHeight || nextViewportHeight)
-        : nextViewportHeight;
-    const fullAppHeight = shouldStabilizeHeight
-        ? appHeight + bottomSafeInset
-        : appHeight;
-
-    document.documentElement.style.setProperty('--app-height', `${fullAppHeight}px`);
-    document.documentElement.style.setProperty('--visual-viewport-height', `${viewportHeight}px`);
-    document.documentElement.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
-    document.documentElement.style.setProperty('--standalone-safe-area-bottom', `${bottomSafeInset}px`);
+    const standalone = isIOSStandaloneWebApp();
+    const ios = isIOSDevice();
+    const viewport = window.visualViewport;
+    const inner = Math.round(window.innerHeight);
+    const height = Math.round(viewport?.height || inner);
+    const offset = Math.round(viewport?.offsetTop || 0);
+    const typing = iosKeyboardVisible(ios, ios && isTextEntryElement(document.activeElement), inner, height, viewport?.scale);
+    const bottom = standalone && !typing ? readSafeAreaInset('bottom') : 0;
+    // Safari can pan the visible area as well as shrink it. Follow that
+    // origin once, without subtracting the pan or home indicator again.
+    const appHeight = typing ? height : Math.max(inner, height + offset) + bottom;
+    const top = typing ? Math.max(0, Math.round(viewport?.pageTop ?? (offset + window.scrollY))) : 0;
+    const style = document.documentElement.style;
+    document.body.classList.toggle('ios-keyboard-open', typing);
+    style.setProperty('--app-height', appHeight + 'px');
+    style.setProperty('--visible-page-top', top + 'px');
+    style.setProperty('--visual-viewport-height', height + 'px');
+    style.setProperty('--keyboard-inset', (typing ? inner - height : 0) + 'px');
+    style.setProperty('--standalone-safe-area-bottom', bottom + 'px');
 };
 
 export const installIOSStandaloneWorkaround = () => {
@@ -98,7 +91,6 @@ export const installIOSStandaloneWorkaround = () => {
 
     const handleFocusIn = (event: FocusEvent) => {
         if (!isTextEntryElement(event.target)) return;
-        document.body.classList.add('ios-keyboard-open');
         setViewportVars();
 
         const target = event.target;
@@ -115,18 +107,13 @@ export const installIOSStandaloneWorkaround = () => {
     };
 
     const handleFocusOut = () => {
-        window.setTimeout(() => {
-            if (!isTextEntryElement(document.activeElement)) {
-                document.body.classList.remove('ios-keyboard-open');
-            }
-            setViewportVars();
-        }, 180);
+        window.setTimeout(setViewportVars, 180);
     };
 
     window.addEventListener('resize', handleViewportChange);
     window.visualViewport?.addEventListener('resize', handleViewportChange);
     window.visualViewport?.addEventListener('scroll', handleViewportChange);
-    if (useStandaloneFixes) {
+    if (isIOSDevice()) {
         document.addEventListener('focusin', handleFocusIn);
         document.addEventListener('focusout', handleFocusOut);
     }

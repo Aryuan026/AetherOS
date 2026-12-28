@@ -8,7 +8,7 @@ import { getChatBubbleContainerStyle } from './ChatConstants';
 import AvatarWithFrame from '../common/AvatarWithFrame';
 import { DIALOG_VISUAL_RULES } from './dialogVisualRules';
 import { cleanCallKeepsakeLine } from '../../utils/callTranscript';
-import { splitChatBubbles, splitChatNarration } from '../../utils/chatNarration';
+import { chatNarrationLines, splitChatBubbles } from '../../utils/chatNarration';
 import { SHELL_APP_HEADER_CONTENT_TOP } from '../shell/shellLayout';
 
 // --- Forward Card with expand/collapse ---
@@ -876,6 +876,7 @@ const MessageItem = React.memo(({
 
     const ordinaryText = m.type === 'text' && !m.metadata?.source && m.metadata?.temporalClass !== 'historical';
     const segmented = ordinaryText && splitBubbles;
+    const narrate = ordinaryText && !!actionNarration;
 
     // --- Inline formatting parser: code → bold → italic → plain ---
     const renderInline = (text: string): React.ReactNode[] => {
@@ -940,6 +941,7 @@ const MessageItem = React.memo(({
                 .replace(/(^|\s)`(\s|$)/gm, '$1$2');
 
             // Render Regular Text (split by newlines for paragraph spacing)
+            const inline = narrate && !blocks ? chatNarrationLines(cleanedPart) : undefined;
             return cleanedPart.split('\n').map((line, lineIdx) => {
                 const key = `${index}-${lineIdx}`;
 
@@ -960,7 +962,7 @@ const MessageItem = React.memo(({
                     return <div key={key} className="min-h-[1.2em] font-bold">{renderInline(headerMatch[1])}</div>;
                 }
 
-                const segments = ordinaryText && actionNarration && !blocks && splitChatNarration(line);
+                const segments = inline?.[lineIdx];
                 return (
                     <div key={key} className="min-h-[1.2em]">
                         {segments ? segments.map((segment, i) => segment.aside
@@ -987,9 +989,8 @@ const MessageItem = React.memo(({
         .replace(/\[schedule_message[^\]]*\]/g, '')
         .replace(/<[语語]音>[\s\S]*?<\/[语語]音>/g, '')  // strip <语音>...</语音> voice tags
         .replace(/^\s*---\s*$/gm, '')                // standalone --- lines
-        .replace(/``+/g, ticks => segmented && ticks === '```' ? ticks : '')
+        .replace(/``+/g, ticks => (segmented || narrate) && ticks === '```' ? ticks : '')
         .replace(/(^|\s)`(\s|$)/gm, '$1$2')         // lone backticks at boundaries
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')    // markdown links → just text
         .replace(/\n{3,}/g, '\n\n')                  // collapse excess newlines
         .trim();
 
@@ -1002,7 +1003,10 @@ const MessageItem = React.memo(({
     const langBContent = hasBilingual ? stripJunk(rawContent.substring(bilingualIdx + '%%BILINGUAL%%'.length)) : '';
 
     // Display: "选" language by default, "译" language when toggled
-    const displayContent = (isShowingTarget && langBContent) ? langBContent : langAContent;
+    const chosen = (isShowingTarget && langBContent) ? langBContent : langAContent;
+    const displayContent = chosen.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+    // Keep links opaque until narration has been decided. renderInline strips the URL.
+    const renderText = narrate ? chosen : displayContent;
     const showTranslateButton = translationEnabled && hasBilingual && langBContent;
 
     // Check if raw content has a <语音> tag (voice-only message that hasn't been TTS'd yet)
@@ -1014,7 +1018,7 @@ const MessageItem = React.memo(({
     // Voice-only messages (no display text, only voice bar): skip bubble styling
     const isVoiceOnlyMsg = !displayContent && hasVoiceContent && !isUser && m.type === 'text';
 
-    const parts = segmented && displayContent ? splitChatBubbles(displayContent, !!actionNarration) : [];
+    const parts = segmented && displayContent ? splitChatBubbles(renderText, narrate) : [];
     const firstSpeech = parts.findIndex(part => !part.aside);
     let lastSpeech = parts.length - 1;
     while (lastSpeech >= 0 && parts[lastSpeech].aside) lastSpeech--;
@@ -1261,7 +1265,7 @@ const MessageItem = React.memo(({
             })()}
         </div>
     );
-    if (!blocks) return commonLayout(renderBubble(displayContent, true, true));
+    if (!blocks) return commonLayout(renderBubble(renderText, true, true));
     // Follow the bubble's text edge, including its border, without drawing a second frame.
     const asideInset = isDeepSpaceBubble ? 'px-[15px]' : isWechatBubble ? 'px-4'
         : visualBubbleVariant === 'outline' ? 'px-[22px]' : 'px-[21px]';
@@ -1281,6 +1285,7 @@ const MessageItem = React.memo(({
 }, (prev, next) => {
     return prev.msg.id === next.msg.id &&
            prev.msg.content === next.msg.content &&
+           prev.msg.replyTo === next.msg.replyTo &&
            prev.isFirstInGroup === next.isFirstInGroup &&
            prev.isLastInGroup === next.isLastInGroup &&
            prev.activeTheme === next.activeTheme &&

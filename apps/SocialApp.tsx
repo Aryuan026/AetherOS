@@ -1,4 +1,5 @@
 
+import { readRecentRelationshipMessages } from '../utils/chatHistory';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
@@ -885,7 +886,7 @@ const SocialApp: React.FC = () => {
 
             for (const char of selectedChars) {
                 const coreContext = ContextBuilder.buildLegacyCoreContextWithMountedWorldbooks(char, userProfile, false);
-                const msgs = await DB.getMessagesByCharId(char.id);
+                const msgs = await readRecentRelationshipMessages(char, userProfile, 1);
                 const recentStatus = msgs.length > 0 ? `(最近私聊状态: 刚和用户聊过 "${msgs[msgs.length-1].content.substring(0, 20)}...")` : '(最近无私聊，生活平淡)';
                 
                 const handles = characterHandles[char.id] || [];

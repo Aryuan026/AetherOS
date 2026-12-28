@@ -1,4 +1,5 @@
 
+import { readRecentRelationshipMessages } from '../utils/chatHistory';
 import React, { useState, useEffect, useRef } from 'react';
 import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
@@ -245,8 +246,7 @@ const GameApp: React.FC = () => {
             
             // 2. Neural Link: Private Chat Sync
             try {
-                const msgs = await DB.getMessagesByCharId(p.id);
-                const privateMsgs = msgs.filter(m => !m.groupId); // Only private chats
+                const privateMsgs = await readRecentRelationshipMessages(p, userProfile, 8);
                 
                 const lastMsg = privateMsgs[privateMsgs.length - 1];
                 const now = Date.now();

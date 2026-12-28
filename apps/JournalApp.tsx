@@ -1,4 +1,5 @@
 
+import { readRecentRelationshipMessages } from '../utils/chatHistory';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
@@ -349,9 +350,8 @@ const JournalApp: React.FC = () => {
                 ? `Custom Stickers (Name: URL): \n${customStickers.map(s => `- ${s.name}: ${s.url}`).join('\n')}`
                 : '';
 
-            const recentMsgs = await DB.getMessagesByCharId(selectedChar.id);
-            const contextLimit = 30;
-            const recentContext = recentMsgs.slice(-contextLimit).map(m => {
+            const recentMsgs = await readRecentRelationshipMessages(selectedChar, userProfile, 30);
+            const recentContext = recentMsgs.map(m => {
                 const content = m.type === 'image' ? '[User sent an image]' : m.content;
                 return `[${new Date(m.timestamp).toLocaleTimeString()}] ${m.role === 'user' ? 'User' : 'You'}: ${content}`;
             }).join('\n');

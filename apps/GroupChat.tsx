@@ -12,11 +12,11 @@ import { UsersThree } from '@phosphor-icons/react';
 import { getVisibleEmojiScopeForCharacter, getVisibleEmojiScopeForGroup } from '../utils/emojiVisibility';
 import AppHeader, { AppHeaderAddButton } from '../components/shell/AppHeader';
 import { SHELL_APP_HEADER_CONTENT_TOP, SHELL_APP_HEADER_HEIGHT } from '../components/shell/shellLayout';
+import { chatHistoryStart, isChatContextMessage } from '../utils/chatHistory';
 import { selectWorldlineMemoryContext } from '../utils/memoryCore';
 import { DIALOG_VISUAL_RULES } from '../components/chat/dialogVisualRules';
 import { filterCharactersForPersonaSurface, resolvePersonaRouteScope } from '../utils/personaRouteScope';
 import {
-    relationshipScopeForProfile,
     strictRelationshipScopeForProfile,
 } from '../utils/messageContext';
 
@@ -331,11 +331,7 @@ const GroupChat: React.FC = () => {
     };
 
     // New: Calculate private chat gap
-    const getPrivateTimeGap = async (charId: string): Promise<string> => {
-        const msgs = await DB.getMessagesByCharId(charId);
-        // DB.getMessagesByCharId already filters out group messages in its definition? 
-        // Let's ensure we look at messages WITHOUT groupId
-        const privateMsgs = msgs.filter(m => !m.groupId);
+    const getPrivateTimeGap = (privateMsgs: Message[]): string => {
         if (privateMsgs.length === 0) return '从未私聊过';
         
         const lastMsg = privateMsgs[privateMsgs.length - 1];
@@ -745,23 +741,25 @@ ${logText.substring(0, 10000)}
             // 2. Inject Member Context (Strict Isolation via ContextBuilder)
             for (const member of groupMembers) {
                 // Fetch Private Logs
-                const privateMsgs = await DB.getMessagesByCharId(member.id);
-                const recentPrivateMsgs = privateMsgs.slice(-80);
-                const worldlineMemory = await selectWorldlineMemoryContext({
+                const relationshipScope = strictRelationshipScopeForProfile(member.id, userProfile);
+                const fromId = chatHistoryStart(member, relationshipScope);
+                const privateMsgs = relationshipScope ? await DB.getRecentMessagesByCharId(member.id, 80,
+                    m => isChatContextMessage(m, relationshipScope, fromId), { fromId }) : [];
+                const worldlineMemory = relationshipScope ? await selectWorldlineMemoryContext({
                     char: member,
                     user: userProfile,
                     mode: 'remote_chat',
                     surface: 'group_chat',
-                    relationshipScope: relationshipScopeForProfile(member.id, userProfile)!,
-                    currentMessages: recentPrivateMsgs,
+                    relationshipScope,
+                    currentMessages: privateMsgs,
                     query: groupMemoryQuery,
                     budgetChars: 1000,
-                });
+                }) : { markdown: ''};
 
                 // Use ContextBuilder for the heavy lifting of profile, impression, and archived memories
                 const coreContext = ContextBuilder.buildLegacyCoreContextWithMountedWorldbooks(member, userProfile, true);
                 // Get private gap string
-                const privateGapInfo = await getPrivateTimeGap(member.id);
+                const privateGapInfo = getPrivateTimeGap(privateMsgs);
                 
                 const recentPrivate = privateMsgs.slice(-12).map(m => `[${m.role === 'user' ? '用户' : '我'}]: ${String(m.content || '').substring(0, 120)}`).join('\n');
                 
